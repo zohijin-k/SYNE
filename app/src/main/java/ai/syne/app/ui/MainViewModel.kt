@@ -2,10 +2,10 @@ package ai.syne.app.ui
 
 import ai.syne.app.Genre
 import ai.syne.app.SyneLog
-import ai.syne.app.engine.Layer
 import ai.syne.app.engine.Section
 import ai.syne.app.library.AlbumCard
 import ai.syne.app.library.AlbumEntity
+import ai.syne.app.library.TrackRow
 import ai.syne.app.library.TripEntity
 import ai.syne.app.service.PlaybackService
 import ai.syne.app.signals.Gear
@@ -27,7 +27,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -41,8 +43,8 @@ sealed interface Route {
     data object Debug : Route
 }
 
-/** 주행 화면에 보이는 것은 이것뿐: 장르 · 구간 · 활성 레이어 (1Hz) */
-data class DrivingUi(val genre: String, val section: Section?, val layers: List<Layer>)
+/** 주행 화면에 보이는 것은 이것뿐: 파동(정지 그래픽) + '코스 앨범 Vol.n · 장르' 한 줄. 4초마다 갱신 */
+data class DrivingUi(val albumLine: String, val wave: WaveData)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -70,19 +72,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** 주행 화면 상태: 1초에 한 번만 스냅샷(원칙 1·5) */
+    /** 지금 만들고 있는 코스 앨범(예측) — 곡 시작 위치·내비 목적지로 계산, 좌표는 화면에 나가지 않음 */
+    val courseLine: StateFlow<String?> = combine(
+        syne.engine.state.map { it.playing }.distinctUntilChanged(), syne.signals.position, syne.signals.destination,
+    ) { p, pos, dest -> Triple(p, pos, dest) }
+        .mapLatest { (p, pos, dest) -> if (p) trips.predictCourse(pos, dest) else null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** 주행 화면 상태: 4초에 한 번만 스냅샷(원칙 1·5). 애니메이션·전환 효과 없음 */
     val drivingUi: StateFlow<DrivingUi> = driving.flatMapLatest { d ->
         if (!d) flowOf(snapshot()) else flow {
             while (true) {
                 emit(snapshot())
-                delay(1_000)
+                delay(4_000)
             }
         }
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3_000), snapshot())
 
     private fun snapshot(): DrivingUi {
         val e = syne.engine.state.value
-        return DrivingUi(syne.genre.value.label, e.section.takeIf { e.playing }, if (e.playing) e.layers else emptyList())
+        val genre = syne.genre.value.label
+        val line = courseLine.value?.let { "$it · $genre" } ?: genre
+        val wave = if (e.playing) WaveData(e.layers.size.coerceAtLeast(1), e.smoothness, e.recentNotes) else WaveData.Calm
+        return DrivingUi(line, wave)
     }
 
     // ---------- 장르 · 재생 ----------
@@ -129,6 +141,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 장르별 자동 플레이리스트 곡 수 */
     val playlistCount: StateFlow<Int> = genre.flatMapLatest { trips.playlistCount(it.id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** 보관함 장르 필터(null = ALL) */
+    private val _filter = MutableStateFlow<String?>(null)
+    val filter: StateFlow<String?> = _filter.asStateFlow()
+    fun setFilter(genreId: String?) { _filter.value = genreId }
+
+    val trackRows: StateFlow<List<TrackRow>> = _filter.flatMapLatest { trips.trackRows(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 내비 목적지(홈 '어디로 갈까요?' 패널, 읽기 전용) */
+    val destination = syne.signals.destination
+    val remainSec = syne.signals.remainSec
+
+    /** 홈 히어로 파동: 최근 트랙의 파동(없으면 잔잔한 기본) */
+    val homeWave: StateFlow<WaveData> = trackRows.mapLatest { rows ->
+        rows.firstOrNull()?.let { trips.trackWave(it.id) } ?: WaveData.Calm
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WaveData.Calm)
+
+    suspend fun trackWave(id: Long): WaveData = trips.trackWave(id) ?: WaveData.Calm
 
     fun album(id: Long): Flow<AlbumEntity?> = trips.album(id)
     fun tracks(albumId: Long): Flow<List<TripEntity>> = trips.tracks(albumId)

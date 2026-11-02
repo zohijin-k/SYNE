@@ -158,6 +158,37 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
         )
     }
 
+    /**
+     * 주행 중 화면에 보여 줄 '지금 만들고 있는 앨범' 이름(읽기 전용 예측).
+     * 출발 위치와 내비 목적지로 같은 코스를 찾고, 있으면 다음 Vol 번호를 붙인다. 좌표는 밖으로 나가지 않는다.
+     */
+    suspend fun predictCourse(start: GeoFix?, dest: ai.syne.app.signals.DestinationRef?): String? = withContext(Dispatchers.IO) {
+        if (start == null) return@withContext null
+        val places = dao.places()
+        val sp = CourseLogic.nearestPlace(places, start.lat, start.lon)
+        val startName = sp?.name ?: start.label ?: "새 출발지"
+        if (dest == null) return@withContext "${startName}에서 출발"
+        val ep = CourseLogic.nearestPlace(places, dest.lat, dest.lon)
+        val endName = ep?.name ?: dest.name ?: "목적지"
+        val straight = CourseLogic.distanceM(start.lat, start.lon, dest.lat, dest.lon)
+        val kind = if (CourseLogic.isTravel(dest.routeDistanceM, straight)) CourseLogic.KIND_TRAVEL else CourseLogic.KIND_COURSE
+        val album = if (sp != null && ep != null) dao.albumByKey(CourseLogic.courseKey(kind, sp.id, ep.id)) else null
+        val vol = (album?.let { dao.tripCountInAlbum(it.id) } ?: 0) + 1
+        "${album?.name ?: CourseLogic.albumName(kind, startName, endName)} Vol.$vol"
+    }
+
+    /** 트랙의 파동: 멜로디 노트 굴곡 + 가장 많았던 레이어 수 + 평균 부드러움 */
+    suspend fun trackWave(id: Long): ai.syne.app.ui.WaveData? = withContext(Dispatchers.IO) {
+        val t = dao.trip(id) ?: return@withContext null
+        val pitches = dao.notePitches(id)
+        val step = (pitches.size / 12).coerceAtLeast(1)
+        val notes = pitches.filterIndexed { i, _ -> i % step == 0 }.take(12)
+        val lines = dao.layerMasks(id).maxOfOrNull { Integer.bitCount(it) } ?: 4
+        ai.syne.app.ui.WaveData(lines, t.avgSmoothness.toInt(), notes)
+    }
+
+    fun trackRows(genre: String?) = dao.trackRows(genre)
+
     // ---- 화면용 ----
     fun albumCards() = dao.albumCards()
     fun album(id: Long) = dao.albumFlow(id)

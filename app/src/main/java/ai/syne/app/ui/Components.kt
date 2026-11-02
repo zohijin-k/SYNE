@@ -6,12 +6,17 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -25,6 +30,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -50,29 +59,100 @@ private object CoverCache {
 }
 
 @Composable
-fun Cover(rel: String?, modifier: Modifier = Modifier, targetPx: Int = 512, corner: Dp = 18.dp) {
+fun Cover(rel: String?, modifier: Modifier = Modifier, targetPx: Int = 512, corner: Dp = Syne.RadiusS) {
     val context = LocalContext.current
     val img by produceState<ImageBitmap?>(null, rel, targetPx) {
         value = rel?.let { withContext(Dispatchers.IO) { CoverCache.load(context, it, targetPx) } }
     }
-    Box(modifier.clip(RoundedCornerShape(corner)).background(Syne.SurfaceHi)) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(corner))
+            .background(Syne.Panel2)
+            .border(1.dp, Syne.Blue.copy(alpha = 0.22f), RoundedCornerShape(corner)),
+    ) {
         img?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
     }
 }
 
-/** 상단 바: ← 제목 */
+/** 시안 .brand: 막대 3개 + SYNE. (브랜드 = 파랑) */
+@Composable
+fun Brand(modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf(18.dp, 34.dp, 24.dp).forEachIndexed { i, h ->
+                Box(Modifier.width(8.dp).height(h).clip(RoundedCornerShape(4.dp)).background(if (i == 1) Syne.Blue else Syne.Blue2))
+            }
+        }
+        Text(
+            buildAnnotatedString {
+                append("SYNE")
+                withStyle(SpanStyle(color = Syne.Blue2)) { append(".") }
+            },
+            style = Syne.Wordmark,
+        )
+    }
+}
+
+/** 시안 .eyebrow + h2 */
+@Composable
+fun SectionTitle(eyebrow: String, title: String, modifier: Modifier = Modifier, action: @Composable () -> Unit = {}) {
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Column(Modifier.weight(1f)) {
+            Text(eyebrow, style = Syne.EyebrowText)
+            Spacer(Modifier.height(10.dp))
+            Text(title, style = Syne.H2)
+        }
+        action()
+    }
+}
+
+/** 시안 h1: 두 번째 줄 강조(파랑) */
+fun headline(first: String, accent: String): AnnotatedString = buildAnnotatedString {
+    append(first)
+    append("\n")
+    withStyle(SpanStyle(color = Syne.Blue2)) { append(accent) }
+}
+
+/** 시안 .icon-btn / .back-btn */
+@Composable
+fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = Syne.Mono.copy(color = Syne.Sub),
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .border(1.dp, Syne.Line, RoundedCornerShape(22.dp))
+            .background(Syne.White.copy(alpha = 0.025f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 14.dp),
+    )
+}
+
+/** 상단 바: ← 텍스트 (시안 .back-btn) */
 @Composable
 fun TopBar(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "←", style = Syne.Title, color = Syne.Dim,
-            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onBack).padding(horizontal = 12.dp, vertical = 4.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(title, style = Syne.Title)
+        GhostButton("←  $title", onBack)
         Spacer(Modifier.weight(1f))
         trailing()
     }
+}
+
+/** 노랑 점수: 숫자 흰색 + % 노랑 (시안 .score-value) */
+@Composable
+fun YellowPercent(value: Int, sizeScale: Float = 1f) {
+    Text(
+        buildAnnotatedString {
+            append("$value")
+            withStyle(SpanStyle(color = Syne.Yellow, fontSize = Syne.Score.fontSize * 0.4f * sizeScale)) { append("%") }
+        },
+        style = Syne.Score.copy(fontSize = Syne.Score.fontSize * sizeScale),
+    )
+}
+
+@Composable
+fun Dot(color: androidx.compose.ui.graphics.Color, size: Dp = 10.dp) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size)).background(color))
 }
 
 fun formatDuration(sec: Float): String {
@@ -80,4 +160,11 @@ fun formatDuration(sec: Float): String {
     return String.format(Locale.US, "%d:%02d", s / 60, s % 60)
 }
 
+fun formatDurationLong(sec: Float): String {
+    val s = sec.toInt()
+    return if (s >= 3600) String.format(Locale.US, "%dH %02dM", s / 3600, s % 3600 / 60)
+    else String.format(Locale.US, "%dM %02dS", s / 60, s % 60)
+}
+
 fun formatDate(ms: Long): String = SimpleDateFormat("M월 d일 a h:mm", Locale.KOREA).format(Date(ms))
+fun formatShortDate(ms: Long): String = SimpleDateFormat("MM.dd · HH:mm", Locale.KOREA).format(Date(ms))

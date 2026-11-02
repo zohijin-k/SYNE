@@ -34,6 +34,8 @@ data class EngineState(
     val hardBrakes: Int = 0,
     val settling: Boolean = false,
     val melodyTone: MelodyTone? = null,
+    /** 최근 멜로디 노트(MIDI, 최대 16개) — 화면 파동의 굴곡. 마디마다 갱신 */
+    val recentNotes: List<Int> = emptyList(),
     val ducked: Boolean = false,
     val muted: Boolean = false,
     val sampleRate: Int = 0,
@@ -102,6 +104,7 @@ class SoundEngine(context: Context) {
         }
 
         val recorder = TripRecorder(sr)
+        val recent = ArrayDeque<Int>(16)
         val startedAt = System.currentTimeMillis()
         val songGenre = genre
         // 위치는 폴링하지 않는다: 곡 시작 1회, 엔딩 진입(P) 1회만 요청 (SDK 호출은 메인 스레드에서)
@@ -117,7 +120,7 @@ class SoundEngine(context: Context) {
                     it.copy(
                         bar = info.bar, chord = info.chord, layers = info.layers, section = info.section,
                         navBased = info.navBased, smoothness = info.smoothness, hardBrakes = info.hardBrakes,
-                        melodyTone = info.melodyTone,
+                        melodyTone = info.melodyTone, recentNotes = recent.toList(),
                     )
                 }
             }
@@ -135,6 +138,8 @@ class SoundEngine(context: Context) {
             }
 
             override fun onMelodyNote(tSec: Float, midi: Int, durSec: Float) {
+                if (recent.size == 16) recent.removeFirst()
+                recent.addLast(midi)
                 recorder.addNote(NoteRow(tSec, midi, durSec))
             }
         })

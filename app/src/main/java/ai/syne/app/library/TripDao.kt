@@ -36,6 +36,7 @@ interface TripDao {
     @Query(
         """
         SELECT a.id AS id, a.name AS name, a.kind AS kind, COUNT(t.id) AS trackCount, MAX(t.startedAt) AS lastAt,
+               SUM(t.songSec) AS totalSec,
                (SELECT coverPath FROM trips WHERE albumId = a.id ORDER BY startedAt DESC LIMIT 1) AS coverPath
         FROM albums a LEFT JOIN trips t ON t.albumId = a.id
         GROUP BY a.id HAVING trackCount > 0
@@ -45,6 +46,21 @@ interface TripDao {
     fun albumCards(): Flow<List<AlbumCard>>
 
     @Query("SELECT * FROM albums WHERE id = :id") fun albumFlow(id: Long): Flow<AlbumEntity?>
+
+    /** 최근 주행곡 목록(앨범 이름 포함). genre가 null이면 전체 */
+    @Query(
+        """
+        SELECT t.id AS id, t.albumId AS albumId, a.name AS albumName, t.volume AS volume, t.startedAt AS startedAt,
+               t.genre AS genre, t.avgSmoothness AS smoothness, t.coverPath AS coverPath, t.songSec AS songSec
+        FROM trips t JOIN albums a ON a.id = t.albumId
+        WHERE (:genre IS NULL OR t.genre = :genre)
+        ORDER BY t.startedAt DESC
+        """,
+    )
+    fun trackRows(genre: String?): Flow<List<TrackRow>>
+
+    @Query("SELECT pitch FROM trip_notes WHERE tripId = :id ORDER BY t") suspend fun notePitches(id: Long): List<Int>
+    @Query("SELECT layers FROM trip_samples WHERE tripId = :id") suspend fun layerMasks(id: Long): List<Int>
     @Query("SELECT * FROM trips WHERE albumId = :albumId ORDER BY volume DESC") fun tracksInAlbum(albumId: Long): Flow<List<TripEntity>>
     @Query("SELECT * FROM trips WHERE id = :id") fun tripFlow(id: Long): Flow<TripEntity?>
 

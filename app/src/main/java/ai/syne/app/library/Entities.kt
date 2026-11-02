@@ -109,5 +109,19 @@ data class AlbumCard(
     val kind: String,
     val trackCount: Int,
     val lastAt: Long?,
+    val totalSec: Float?,
     val coverPath: String?,
+)
+
+/** 보관함 '최근 주행곡' 한 줄 */
+data class TrackRow(
+    val id: Long,
+    val albumId: Long,
+    val albumName: String,
+    val volume: Int,
+    val startedAt: Long,
+    val genre: String,
+    val smoothness: Float,
+    val coverPath: String?,
+    val songSec: Float,
 )

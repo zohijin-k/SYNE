@@ -59,11 +59,11 @@ class SyneApp : Application() {
     }
 }
 
-/** 장르 팩. P0은 Lo-fi만, 나머지는 P1(2차 PT 전) */
-enum class Genre(val id: String, val label: String, val mood: String, val available: Boolean) {
-    LOFI("lofi", "Lo-fi", "느긋한 도시의 밤", true),
-    CITYPOP("citypop", "City Pop", "준비 중", false),
-    AMBIENT("ambient", "Ambient", "준비 중", false),
+/** 장르 팩 */
+enum class Genre(val id: String, val label: String, val mood: String, val bpm: String, val available: Boolean) {
+    LOFI("lofi", "Lo-fi", "Warm · Laid-back", "84 BPM", true),
+    HIPHOP("hiphop", "Hip-hop", "Boom-bap · 808", "89 BPM", false),
+    AMBIENT("ambient", "Ambient", "Airy · Cinematic", "준비 중", false),
     ;
 
     companion object {
