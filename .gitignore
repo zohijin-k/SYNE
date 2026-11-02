@@ -1,0 +1,25 @@
+# Gradle / build
+.gradle/
+build/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+captures/
+
+# 로컬 설정 (SDK 경로 등 머신별)
+local.properties
+
+# 서명 키 (절대 커밋 금지)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+
+# 서버 측 비밀값
+.env
+*.env.local
