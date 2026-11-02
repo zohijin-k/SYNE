@@ -37,6 +37,7 @@ data class DebugUi(
     val replayPosSec: Float?,
     val engine: EngineState,
     val refreshHz: Int,
+    val course: String,
 ) {
     val parked get() = gear == Gear.PARK || gear == Gear.UNKNOWN
 }
@@ -83,12 +84,16 @@ class DebugViewModel(app: Application) : AndroidViewModel(app) {
         replayPosSec = signals.replayPositionSec.value,
         engine = engine.state.value,
         refreshHz = hz,
+        course = signals.replayCourse.value,
     )
 
     /** 권한 요청 결과 이후 호출. 중복 호출 무시. */
     fun startSignals() = signals.start()
 
     fun setMode(mode: SignalHub.Mode) = signals.setMode(mode)
+
+    /** 데모 코스 선택(Replay면 처음부터 다시) */
+    fun setCourse(course: String) = signals.setReplayCourse(course)
 
     fun togglePlayback() {
         val ctx = getApplication<Application>()

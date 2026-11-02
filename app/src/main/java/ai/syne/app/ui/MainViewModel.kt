@@ -1,0 +1,150 @@
+package ai.syne.app.ui
+
+import ai.syne.app.Genre
+import ai.syne.app.SyneLog
+import ai.syne.app.engine.Layer
+import ai.syne.app.engine.Section
+import ai.syne.app.library.AlbumCard
+import ai.syne.app.library.AlbumEntity
+import ai.syne.app.library.TripEntity
+import ai.syne.app.service.PlaybackService
+import ai.syne.app.signals.Gear
+import ai.syne.app.syneApp
+import android.app.Application
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface Route {
+    data object Home : Route
+    data object Library : Route
+    data class Album(val id: Long) : Route
+    data class Track(val id: Long) : Route
+    data object Debug : Route
+}
+
+/** 주행 화면에 보이는 것은 이것뿐: 장르 · 구간 · 활성 레이어 (1Hz) */
+data class DrivingUi(val genre: String, val section: Section?, val layers: List<Layer>)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val syne = app.syneApp
+    private val trips = syne.trips
+
+    // ---------- 내비게이션 (정차 중에만 의미 있음) ----------
+    private val stack = MutableStateFlow<List<Route>>(listOf(Route.Home))
+    val route: StateFlow<Route> = stack.map { it.last() }.stateIn(viewModelScope, SharingStarted.Eagerly, Route.Home)
+
+    fun push(r: Route) {
+        stack.value = stack.value + r
+    }
+
+    fun pop(): Boolean {
+        if (stack.value.size <= 1) return false
+        stack.value = stack.value.dropLast(1)
+        return true
+    }
+
+    // ---------- 주행 여부: P 이외 기어면 주행 화면 강제 ----------
+    val driving: StateFlow<Boolean> = syne.signals.gear
+        .map { it != Gear.PARK && it != Gear.UNKNOWN }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** 주행 화면 상태: 1초에 한 번만 스냅샷(원칙 1·5) */
+    val drivingUi: StateFlow<DrivingUi> = driving.flatMapLatest { d ->
+        if (!d) flowOf(snapshot()) else flow {
+            while (true) {
+                emit(snapshot())
+                delay(1_000)
+            }
+        }
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3_000), snapshot())
+
+    private fun snapshot(): DrivingUi {
+        val e = syne.engine.state.value
+        return DrivingUi(syne.genre.value.label, e.section.takeIf { e.playing }, if (e.playing) e.layers else emptyList())
+    }
+
+    // ---------- 장르 · 재생 ----------
+    val genre: StateFlow<Genre> = syne.genre
+    fun selectGenre(g: Genre) = syne.selectGenre(g)
+
+    val playing: StateFlow<Boolean> = syne.engine.state.map { it.playing }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun toggleSong() {
+        val ctx = getApplication<Application>()
+        if (playing.value) PlaybackService.stop(ctx) else PlaybackService.play(ctx)
+    }
+
+    // ---------- 보관함 ----------
+    val albums: StateFlow<List<AlbumCard>> = trips.albumCards()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 장르별 자동 플레이리스트 곡 수 */
+    val playlistCount: StateFlow<Int> = genre.flatMapLatest { trips.playlistCount(it.id) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    fun album(id: Long): Flow<AlbumEntity?> = trips.album(id)
+    fun tracks(albumId: Long): Flow<List<TripEntity>> = trips.tracks(albumId)
+    fun track(id: Long): Flow<TripEntity?> = trips.track(id)
+
+    // ---------- 하이라이트 재생 ----------
+    private var player: MediaPlayer? = null
+    private val _highlightOf = MutableStateFlow<Long?>(null)
+    val highlightOf: StateFlow<Long?> = _highlightOf.asStateFlow()
+
+    fun toggleHighlight(trip: TripEntity) {
+        if (_highlightOf.value == trip.id) {
+            stopHighlight()
+            return
+        }
+        stopHighlight()
+        val f = trips.file(trip.highlightPath) ?: return
+        player = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(),
+            )
+            setDataSource(f.absolutePath)
+            setOnCompletionListener { stopHighlight() }
+            prepare()
+            start()
+        }
+        _highlightOf.value = trip.id
+    }
+
+    fun stopHighlight() {
+        player?.runCatching { stop(); release() }
+        player = null
+        _highlightOf.value = null
+    }
+
+    init {
+        // 주행이 시작되면 하이라이트 재생은 멈춘다
+        viewModelScope.launch {
+            driving.collect { if (it) stopHighlight() }
+        }
+        SyneLog.d("MainViewModel ready")
+    }
+
+    override fun onCleared() {
+        stopHighlight()
+    }
+}

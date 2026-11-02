@@ -19,13 +19,15 @@ data class BarInfo(
     val smoothness: Int,
     val hardBrakes: Int,
     val settling: Boolean,
+    val melodyTone: MelodyTone?,
 )
 
 /** 렌더러가 밖으로 내보내는 기록. 모두 오디오 스레드에서 호출된다. */
 internal interface RendererSink {
     fun onBar(info: BarInfo)
     fun onSecond(sample: SecondSample, layersMask: Int, section: Section)
-    fun onLeadNote(tSec: Float, midi: Int, durSec: Float)
+    /** 조향 멜로디 노트. 들리지 않는 마디(제한속도 초과로 제거 등)에도 선율은 기록한다. */
+    fun onMelodyNote(tSec: Float, midi: Int, durSec: Float)
 }
 
 /**
@@ -45,7 +47,7 @@ internal class Renderer(
         private const val B_BASS = 1
         private const val B_DRUMS = 2
         private const val B_KEYS = 3
-        private const val B_LEAD = 4
+        private const val B_MELODY = 4
         private const val B_RICH = 5
         private const val B_ACCENT = 6 // 방향지시등 하이햇. 편성과 무관
         private const val NB = 7
@@ -113,13 +115,20 @@ internal class Renderer(
     private val richPatch = Patch(Patch.SAW2, attackSec = 1.2f, decaySec = 2.0f, sustain = 0.85f, releaseSec = 1.8f, detuneCents = 14f)
     private val bassPatch = Patch(Patch.SINE, attackSec = 0.005f, decaySec = 0.35f, sustain = 0.6f, releaseSec = 0.08f)
     private val keysPatch = Patch(Patch.EP, attackSec = 0.003f, decaySec = 0.6f, sustain = 0.15f, releaseSec = 0.25f, fmIndex = 1.6f, fmDecaySec = 0.18f)
-    private val leadPatch = Patch(Patch.TRIANGLE, attackSec = 0.008f, decaySec = 0.25f, sustain = 0.45f, releaseSec = 0.18f)
+    // 조향 멜로디 음색 3종 (속도 구간별)
+    private val pluckPatch = Patch(Patch.EP, attackSec = 0.002f, decaySec = 0.22f, sustain = 0f, releaseSec = 0.12f, fmIndex = 2.2f, fmDecaySec = 0.04f)
+    private val melodyKeysPatch = Patch(Patch.EP, attackSec = 0.003f, decaySec = 0.5f, sustain = 0.25f, releaseSec = 0.25f, fmIndex = 1.1f, fmDecaySec = 0.3f)
+    private val leadPatch = Patch(Patch.SAW2, attackSec = 0.012f, decaySec = 0.3f, sustain = 0.55f, releaseSec = 0.2f, detuneCents = 7f)
+
+    /** 이번 마디 멜로디 음색 */
+    var melodyTone: MelodyTone? = null
+        private set
 
     private val padVoices = Array(10) { SynthVoice(sr) }
     private val richVoices = Array(8) { SynthVoice(sr) }
     private val bassVoices = Array(4) { SynthVoice(sr) }
     private val keysVoices = Array(16) { SynthVoice(sr) }
-    private val leadVoices = Array(6) { SynthVoice(sr) }
+    private val melodyVoices = Array(10) { SynthVoice(sr) }
     private val drumVoices = Array(12) { SampleVoice() }
     private val accentVoices = Array(8) { SampleVoice() }
 
@@ -250,7 +259,7 @@ internal class Renderer(
         var t = busBase[b]
         if (t == 0f) return 0f
         if (cut && b != B_PAD && b != B_RICH) return 0f
-        if (b in B_BASS..B_LEAD && settleLatched < 1f) {
+        if ((b == B_MELODY || b in B_BASS..B_KEYS) && settleLatched < 1f) {
             val x = ((settleLatched - SETTLE_LO[b]) / (SETTLE_HI[b] - SETTLE_LO[b])).coerceIn(0f, 1f)
             t *= x * x * (3f - 2f * x)
         }
@@ -263,7 +272,7 @@ internal class Renderer(
         for (v in bassVoices) v.render(busL[B_BASS], busR[B_BASS], off, len)
         for (v in drumVoices) v.render(busL[B_DRUMS], busR[B_DRUMS], off, len)
         for (v in keysVoices) v.render(busL[B_KEYS], busR[B_KEYS], off, len)
-        for (v in leadVoices) v.render(busL[B_LEAD], busR[B_LEAD], off, len)
+        for (v in melodyVoices) v.render(busL[B_MELODY], busR[B_MELODY], off, len)
         for (v in accentVoices) v.render(busL[B_ACCENT], busR[B_ACCENT], off, len)
     }
 
@@ -273,7 +282,7 @@ internal class Renderer(
         B_BASS -> bassVoices.any { it.active }
         B_DRUMS -> drumVoices.any { it.active }
         B_KEYS -> keysVoices.any { it.active }
-        B_LEAD -> leadVoices.any { it.active }
+        B_MELODY -> melodyVoices.any { it.active }
         else -> accentVoices.any { it.active }
     }
 
@@ -301,10 +310,11 @@ internal class Renderer(
         else (drive.timeToStopSec / (SETTLE_BARS * barSec)).coerceIn(0f, 1f)
 
         val prev = layers
+        val prevTone = melodyTone
         if (section == Section.ENDING) {
             chord = MusicTheory.PROGRESSION[MusicTheory.ENDING_CHORDS[planner.endingBar]]
             layers = buildList {
-                add(Layer.PAD); add(Layer.BASS); add(Layer.KEYS); add(Layer.LEAD)
+                add(Layer.PAD); add(Layer.MELODY); add(Layer.BASS); add(Layer.KEYS)
                 if (drive.richEligible) add(Layer.RICH)
             }
             settleLatched = 1f
@@ -314,11 +324,12 @@ internal class Renderer(
             val rich = drive.richEligible && arranger.removedByLimit == 0
             layers = if (rich) base + Layer.RICH else base
         }
+        melodyTone = if (section == Section.ENDING) MelodyTone.KEYS else arranger.melodyTone
         busBase[B_PAD] = 1f
         busBase[B_BASS] = if (Layer.BASS in layers) 1f else 0f
         busBase[B_DRUMS] = if (Layer.DRUMS in layers || section == Section.ENDING) 1f else 0f
         busBase[B_KEYS] = if (Layer.KEYS in layers) 1f else 0f
-        busBase[B_LEAD] = if (Layer.LEAD in layers) 1f else 0f
+        busBase[B_MELODY] = if (Layer.MELODY in layers) 1f else 0f
         busBase[B_RICH] = if (Layer.RICH in layers) 1f else 0f
         busBase[B_ACCENT] = 1f
 
@@ -334,9 +345,10 @@ internal class Renderer(
             }
         }
 
-        if (prev != layers || sweeping || bar == 0 || section != lastLoggedSection) {
+        if (prev != layers || prevTone != melodyTone || sweeping || bar == 0 || section != lastLoggedSection) {
             SyneLog.d(
                 "bar $bar [${section.label}${if (planner.navBased) "·nav" else ""}] ${chord.name} layers=$layers " +
+                    "melody=${melodyTone?.label ?: "-"} " +
                     "speed=${"%.0f".format(speed)} limit=$limit removed=${arranger.removedByLimit} " +
                     "smooth=${drive.smoothness}${if (sweeping) " SWEEP" else ""}",
             )
@@ -346,7 +358,7 @@ internal class Renderer(
             BarInfo(
                 bar = bar, layers = layers, section = section, navBased = planner.navBased, sweeping = sweeping,
                 removedByLimit = arranger.removedByLimit, chord = chord.name, smoothness = drive.smoothness,
-                hardBrakes = drive.hardBrakeCount, settling = settling,
+                hardBrakes = drive.hardBrakeCount, settling = settling, melodyTone = melodyTone,
             ),
         )
     }
@@ -413,14 +425,16 @@ internal class Renderer(
             }
         }
 
-        if (Layer.LEAD in layers) {
+        // 조향 멜로디: 움직이는 동안 선율은 항상 진행(기록), 소리는 MELODY 레이어가 있을 때만
+        if (arranger.melodyLine) {
+            val audible = Layer.MELODY in layers
             val motif = MusicTheory.LEAD_MOTIF[bar % MusicTheory.LEAD_MOTIF.size]
             val offset = MusicTheory.steeringToDegreeOffset(steering)
             val idx = MusicTheory.LEAD_STEPS.indexOf(s)
-            if (idx >= 0) lead(motif[idx] + offset, swing, stepLen * 2)
+            if (idx >= 0) melody(motif[idx] + offset, swing, stepLen * 2, audible = audible)
             if (climax) {
                 val e = MusicTheory.LEAD_CLIMAX_EXTRA_STEPS.indexOf(s)
-                if (e >= 0) lead(motif[MusicTheory.LEAD_CLIMAX_EXTRA_FROM[e]] + 2 + offset, swing, stepLen, vel = 0.45f)
+                if (e >= 0) melody(motif[MusicTheory.LEAD_CLIMAX_EXTRA_FROM[e]] + 2 + offset, swing, stepLen, vel = 0.45f, audible = audible)
             }
         }
     }
@@ -444,24 +458,27 @@ internal class Renderer(
             val i = MusicTheory.ENDING_LEAD_STEPS[eb].indexOf(s)
             if (i >= 0) {
                 val last = eb == MusicTheory.ENDING_LEAD_STEPS.size - 1
-                lead(MusicTheory.ENDING_LEAD_DEGREES[eb][i], 0, if (last) stepLen * 24 else stepLen * 3, vel = 0.55f, steer = false)
+                melody(MusicTheory.ENDING_LEAD_DEGREES[eb][i], 0, if (last) stepLen * 24 else stepLen * 3, vel = 0.55f, steer = false)
             }
         }
     }
 
-    private fun lead(degree: Int, delay: Int, gate: Int, vel: Float = 0.6f, steer: Boolean = true) {
+    private fun melody(degree: Int, delay: Int, gate: Int, vel: Float = 0.6f, steer: Boolean = true, audible: Boolean = true) {
         val d = degree.coerceIn(MusicTheory.LEAD_MIN_DEGREE, MusicTheory.LEAD_MAX_DEGREE)
         val midi = MusicTheory.pentatonicMidi(d)
-        alloc(leadVoices).noteOn(
-            midi = midi.toFloat(),
-            velocity = vel,
-            panPos = if (steer) MusicTheory.steeringToPan(steering) else 0f,
-            delaySamples = delay,
-            gateSamples = gate,
-            p = leadPatch,
-            now = clock,
-        )
-        sink.onLeadNote(((clock + delay).toDouble() / sr).toFloat(), midi, gate.toFloat() / sr)
+        sink.onMelodyNote(((clock + delay).toDouble() / sr).toFloat(), midi, gate.toFloat() / sr)
+        if (!audible) return
+        val pan = if (steer) MusicTheory.steeringToPan(steering) else 0f
+        when (melodyTone ?: MelodyTone.PLUCK) {
+            MelodyTone.PLUCK ->
+                alloc(melodyVoices).noteOn(midi.toFloat(), vel * 0.95f, pan, delay, gate, pluckPatch, clock)
+            MelodyTone.KEYS ->
+                alloc(melodyVoices).noteOn(midi.toFloat(), vel, pan, delay, gate, melodyKeysPatch, clock)
+            MelodyTone.LEAD -> { // 밝은 lead: 한 옥타브 위 + 원음 살짝
+                alloc(melodyVoices).noteOn((midi + 12).toFloat(), vel * 0.55f, pan, delay, gate, leadPatch, clock)
+                alloc(melodyVoices).noteOn(midi.toFloat(), vel * 0.35f, pan, delay, gate, leadPatch, clock)
+            }
+        }
     }
 
     private fun bass(midi: Int, vel: Float, gate: Int, delay: Int = 0) {

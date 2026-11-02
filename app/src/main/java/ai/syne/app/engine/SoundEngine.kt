@@ -1,7 +1,11 @@
 package ai.syne.app.engine
 
 import ai.syne.app.SyneLog
+import ai.syne.app.signals.DestinationRef
+import ai.syne.app.signals.GeoFix
 import ai.syne.app.signals.VehicleSignals
+import android.os.Handler
+import android.os.Looper
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -25,6 +29,7 @@ data class EngineState(
     val smoothness: Int = 100,
     val hardBrakes: Int = 0,
     val settling: Boolean = false,
+    val melodyTone: MelodyTone? = null,
     val ducked: Boolean = false,
     val muted: Boolean = false,
     val sampleRate: Int = 0,
@@ -48,14 +53,17 @@ class SoundEngine(context: Context) {
     @Volatile var onSongFinished: ((TripResult) -> Unit)? = null
 
     @Volatile private var signals: VehicleSignals? = null
+    @Volatile private var genre: String = "lofi"
+    private val main = Handler(Looper.getMainLooper())
     @Volatile private var stopRequested = false
     @Volatile private var ducked = false
     @Volatile private var muted = false
     private var thread: Thread? = null
 
     @Synchronized
-    fun start(signals: VehicleSignals) {
+    fun start(signals: VehicleSignals, genre: String = "lofi") {
         this.signals = signals
+        this.genre = genre
         if (thread?.isAlive == true && !stopRequested) return
         thread?.join(500)
         stopRequested = false
@@ -91,6 +99,13 @@ class SoundEngine(context: Context) {
 
         val recorder = TripRecorder(sr)
         val startedAt = System.currentTimeMillis()
+        val songGenre = genre
+        // 위치는 폴링하지 않는다: 곡 시작 1회, 엔딩 진입(P) 1회만 요청 (SDK 호출은 메인 스레드에서)
+        signals?.let { s -> main.post { s.requestPosition() } }
+        var startFix: GeoFix? = null
+        var endFix: GeoFix? = null
+        var endRequestedAt = Long.MAX_VALUE
+        var lastDestination: DestinationRef? = null
         val source = signals?.source?.value?.name ?: "NONE"
         val renderer = Renderer(sr, DrumKit.load(assets, sr), object : RendererSink {
             override fun onBar(info: BarInfo) {
@@ -98,7 +113,7 @@ class SoundEngine(context: Context) {
                     it.copy(
                         bar = info.bar, chord = info.chord, layers = info.layers, section = info.section,
                         navBased = info.navBased, sweeping = info.sweeping, removedByLimit = info.removedByLimit,
-                        smoothness = info.smoothness, hardBrakes = info.hardBrakes, settling = info.settling,
+                        smoothness = info.smoothness, hardBrakes = info.hardBrakes, settling = info.settling, melodyTone = info.melodyTone,
                     )
                 }
             }
@@ -109,7 +124,7 @@ class SoundEngine(context: Context) {
                 )
             }
 
-            override fun onLeadNote(tSec: Float, midi: Int, durSec: Float) {
+            override fun onMelodyNote(tSec: Float, midi: Int, durSec: Float) {
                 recorder.addNote(NoteRow(tSec, midi, durSec))
             }
         })
@@ -127,6 +142,16 @@ class SoundEngine(context: Context) {
             while (true) {
                 renderBlock(renderer, recorder, out, block, dt)
                 renderedFrames += block
+                signals?.let { s ->
+                    val fix = s.position.value
+                    if (startFix == null && fix != null && fix.atMs >= startedAt) startFix = fix
+                    if (fix != null && fix.atMs >= endRequestedAt) endFix = fix
+                    s.destination.value?.let { lastDestination = it }
+                    if (endRequestedAt == Long.MAX_VALUE && renderer.planner.section == Section.ENDING) {
+                        endRequestedAt = System.currentTimeMillis()
+                        main.post { s.requestPosition() }
+                    }
+                }
                 val written = track.write(out, 0, out.size, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) {
                     SyneLog.e("AudioTrack write error $written")
@@ -179,6 +204,11 @@ class SoundEngine(context: Context) {
                 maxSpeedKmh = renderer.drive.maxSpeedKmh,
                 highlightPcm = recorder.highlight(),
                 sampleRate = sr,
+                genre = songGenre,
+                startFix = startFix,
+                // 엔딩 없이 중단됐으면 마지막으로 받은 위치(시작 위치보다 새것일 때만)
+                endFix = endFix ?: signals?.position?.value?.takeIf { it.atMs > (startFix?.atMs ?: Long.MAX_VALUE) },
+                destination = lastDestination,
             )
             onSongFinished?.invoke(result)
         } else {

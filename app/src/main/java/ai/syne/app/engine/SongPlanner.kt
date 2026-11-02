@@ -81,7 +81,7 @@ class SongPlanner {
         return section
     }
 
-    /** 구간별 레이어 상한(속도가 허락해도 이 이상은 안 쌓음) */
+    /** 구간별 레이어 상한(속도가 허락해도 이 이상은 안 쌓음). 인트로: PAD·MELODY·BASS, 피날레: KEYS 제외 */
     fun maxLayers(): Int = when (section) {
         Section.INTRO -> 3
         Section.FINALE -> 4

@@ -8,6 +8,9 @@ import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -19,11 +22,35 @@ class SyneApp : Application() {
     val signals: SignalHub by lazy { SignalHub(this, appScope) }
     val db: SyneDatabase by lazy { SyneDatabase.create(this) }
     val trips: TripRepository by lazy { TripRepository(this, db) }
+    private val prefs by lazy { getSharedPreferences("syne", MODE_PRIVATE) }
+    private val _genre by lazy { MutableStateFlow(Genre.fromId(prefs.getString("genre", null)) ?: Genre.LOFI) }
+
+    /** 정차 화면에서 고른 장르. 다음 곡부터 적용 */
+    val genre: StateFlow<Genre> get() = _genre.asStateFlow()
+
+    fun selectGenre(g: Genre) {
+        if (!g.available) return
+        _genre.value = g
+        prefs.edit().putString("genre", g.id).apply()
+    }
+
     val engine: SoundEngine by lazy {
         SoundEngine(this).also { e ->
             // 곡이 끝나면(완결·중단 모두) 서비스 수명과 무관하게 저장
             e.onSongFinished = { result -> appScope.launch { trips.save(result) } }
         }
+    }
+}
+
+/** 장르 팩. P0은 Lo-fi만, 나머지는 P1(2차 PT 전) */
+enum class Genre(val id: String, val label: String, val mood: String, val available: Boolean) {
+    LOFI("lofi", "Lo-fi", "느긋한 도시의 밤", true),
+    CITYPOP("citypop", "City Pop", "준비 중", false),
+    AMBIENT("ambient", "Ambient", "준비 중", false),
+    ;
+
+    companion object {
+        fun fromId(id: String?) = entries.firstOrNull { it.id == id }
     }
 }
 

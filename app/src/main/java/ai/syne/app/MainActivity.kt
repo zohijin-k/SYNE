@@ -2,38 +2,50 @@ package ai.syne.app
 
 import ai.syne.app.ui.DebugScreen
 import ai.syne.app.ui.DebugViewModel
-import ai.syne.app.ui.SyneTheme
+import ai.syne.app.ui.MainViewModel
+import ai.syne.app.ui.Route
+import ai.syne.app.ui.screens.AlbumScreen
+import ai.syne.app.ui.screens.DrivingScreen
+import ai.syne.app.ui.screens.HomeScreen
+import ai.syne.app.ui.screens.LibraryScreen
+import ai.syne.app.ui.screens.TrackScreen
+import ai.syne.app.ui.theme.SyneTheme
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
 
-    private val vm: DebugViewModel by viewModels()
+    private val vm: MainViewModel by viewModels()
+    private val debugVm: DebugViewModel by viewModels()
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
             SyneLog.i("permissions: $result")
-            vm.startSignals() // 거부돼도 시작: 해당 채널은 FAILED → AUTO면 Replay로 전환
+            debugVm.startSignals() // 거부돼도 시작: 해당 채널은 FAILED → AUTO면 Replay로 전환
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            SyneTheme { DebugScreen(vm) }
+            SyneTheme { SyneRoot(vm, debugVm) }
         }
 
         val missing = RUNTIME_PERMISSIONS.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty() || savedInstanceState != null) {
-            vm.startSignals()
+            debugVm.startSignals()
         } else {
             permissionLauncher.launch(missing.toTypedArray())
         }
@@ -50,5 +62,30 @@ class MainActivity : ComponentActivity() {
             "pleos.car.permission.NAVI_ROUTE_SEARCH",
             if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null, // 재생 알림
         )
+    }
+}
+
+/**
+ * 화면 전환 규칙
+ * - 기어가 P가 아니면 무조건 주행 화면(고정·무터치). 예외: 개발자 메뉴(디버그)가 열려 있을 때.
+ * - P에서는 홈(장르) → 보관함 → 앨범 → 트랙.
+ */
+@Composable
+private fun SyneRoot(vm: MainViewModel, debugVm: DebugViewModel) {
+    val driving by vm.driving.collectAsStateWithLifecycle()
+    val route by vm.route.collectAsStateWithLifecycle()
+
+    BackHandler(enabled = !driving && route != Route.Home) { vm.pop() }
+
+    if (driving && route != Route.Debug) {
+        DrivingScreen(vm)
+        return
+    }
+    when (val r = route) {
+        Route.Home -> HomeScreen(vm)
+        Route.Library -> LibraryScreen(vm)
+        is Route.Album -> AlbumScreen(vm, r.id)
+        is Route.Track -> TrackScreen(vm, r.id)
+        Route.Debug -> DebugScreen(debugVm, onClose = { vm.pop() })
     }
 }

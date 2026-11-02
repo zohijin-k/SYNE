@@ -58,6 +58,28 @@ class ReplaySignals(
     /** 재생 위치(초). 디버그 표시용. */
     val positionSec: StateFlow<Float> = _positionSec.asStateFlow()
 
+    private val _position = MutableStateFlow<GeoFix?>(null)
+    private val _destination = MutableStateFlow<DestinationRef?>(null)
+    override val position: StateFlow<GeoFix?> = _position.asStateFlow()
+    override val destination: StateFlow<DestinationRef?> = _destination.asStateFlow()
+
+    @Volatile private var trip: ReplayTrip? = null
+    @Volatile private var current: ReplayFrame? = null
+
+    /** 실제 반복 주행처럼 매 재생마다 출발점을 0~40m 흔든다(코스 클러스터링 반경 300m 검증용) */
+    private val jitterX = (Math.random() * 2 - 1) * 28.0
+    private val jitterY = (Math.random() * 2 - 1) * 28.0
+
+    override fun requestPosition() {
+        val t = trip ?: return
+        val o = t.origin ?: return
+        val f = current
+        val (lat, lon) = o.offset((f?.xM ?: 0f) + jitterX, (f?.yM ?: 0f) + jitterY)
+        // 출발 전(P, 0m)이면 출발지 이름, 그 외엔 이름 없음(도착지는 destination 이름을 쓴다)
+        val label = if (f == null || (f.xM == 0f && f.yM == 0f)) o.label else null
+        _position.value = GeoFix(lat, lon, label, System.currentTimeMillis())
+    }
+
     private var started = false
 
     override fun start() {
@@ -73,7 +95,16 @@ class ReplaySignals(
                 _channels.value = Channel.entries.associateWith { ChannelState.FAILED }
                 return@launch
             }
-            SyneLog.i("Replay start: ${trip.name}, ${trip.frames.size} frames, ${trip.durationSec}s")
+            SyneLog.i("Replay start: ${trip.name} ($assetName), ${trip.frames.size} frames, ${trip.durationSec}s")
+            this@ReplaySignals.trip = trip
+            trip.destination?.let { d ->
+                val o = trip.origin
+                val (lat, lon) = if (o != null) {
+                    val end = trip.frames.last()
+                    o.offset(end.xM + jitterX, end.yM + jitterY)
+                } else d.lat to d.lon
+                _destination.value = DestinationRef(d.name, lat, lon, d.distanceM)
+            }
             _channels.value = Channel.entries.associateWith { ChannelState.LIVE }
             do {
                 playOnce(trip)
@@ -105,6 +136,7 @@ class ReplaySignals(
     }
 
     private fun emit(f: ReplayFrame) {
+        current = f
         // StateFlow는 같은 값이면 통지하지 않으므로 그대로 대입해도 불필요한 재구성이 없다.
         _speed.value = f.speedKmh
         _steering.value = f.steeringDeg
@@ -117,6 +149,9 @@ class ReplaySignals(
 
     companion object {
         const val DEFAULT_ASSET = "trip_demo.json"
+
+        /** 개발자 메뉴에서 고를 수 있는 데모 코스 */
+        val COURSES = linkedMapOf("A" to "trip_demo.json", "B" to "trip_demo_b.json")
         private const val LOOP_PAUSE_MS = 5_000L
     }
 }
@@ -135,11 +170,24 @@ data class ReplayFrame(
     val yM: Float,
 )
 
+/** 데모 코스의 가상 출발점. 로컬 좌표(m)를 위경도로 바꿀 때 쓴다(앱 내부 전용). */
+data class ReplayOrigin(val lat: Double, val lon: Double, val label: String?) {
+    fun offset(xM: Number, yM: Number): Pair<Double, Double> {
+        val lat2 = lat + yM.toDouble() / 111_320.0
+        val lon2 = lon + xM.toDouble() / (111_320.0 * Math.cos(Math.toRadians(lat)))
+        return lat2 to lon2
+    }
+}
+
+data class ReplayDestination(val name: String?, val lat: Double, val lon: Double, val distanceM: Int?)
+
 data class ReplayTrip(
     val name: String,
     val hz: Int,
     val durationSec: Float,
     val frames: List<ReplayFrame>,
+    val origin: ReplayOrigin? = null,
+    val destination: ReplayDestination? = null,
 ) {
     companion object {
         /**
@@ -191,6 +239,15 @@ data class ReplayTrip(
                 hz = root.optInt("hz", 10).coerceAtLeast(1),
                 durationSec = root.optDouble("durationSec", frames.lastOrNull()?.t?.toDouble() ?: 0.0).toFloat(),
                 frames = frames,
+                origin = root.optJSONObject("origin")?.let {
+                    ReplayOrigin(it.getDouble("lat"), it.getDouble("lon"), it.optString("label").ifBlank { null })
+                },
+                destination = root.optJSONObject("destination")?.let {
+                    ReplayDestination(
+                        it.optString("name").ifBlank { null }, it.optDouble("lat"), it.optDouble("lon"),
+                        if (it.has("distanceM")) it.optInt("distanceM") else null,
+                    )
+                },
             )
         }
     }

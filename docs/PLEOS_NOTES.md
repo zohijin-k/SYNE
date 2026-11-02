@@ -34,6 +34,8 @@
 - false면 동시 재생(콜백 없음), 이 이미지는 HAL 덕킹도 꺼져 있음("Use hal ducking signals false") → 앱이 스스로 덕킹해야 함
 - RECEIVE_CAR_AUDIO_DUCKING_EVENTS 는 signature|privileged → 서드파티 불가
 - 해결: AudioManager.AudioPlaybackCallback으로 USAGE_ASSISTANCE_NAVIGATION_GUIDANCE 플레이어 활성 감지 → 엔진 덕킹 (debug 빌드의 NavPromptSimReceiver로 검증)
+  - 내비 앱은 안내용 MediaPlayer 8개를 idle 상태로 등록해 둠(dumpsys audio). 콜백 목록엔 재생 중(started)인 것만 와서
+    idle 플레이어로 인한 상시 덕킹은 없음(경로 안내 중 시뮬레이션에서 unduck 확인)
 - 에뮬레이터 오디오 HAL(audio_hw_generic_caremu)이 간헐적으로 10초 멈춤('write blocked for 9918 msecs') 또는 실시간보다 빨리 소비함
   → SoundEngine은 벽시계로 곡 시간을 보정, 주행 분석 dt도 벽시계 기준(블록 길이 기준이면 가짜 급제동 발생)
 

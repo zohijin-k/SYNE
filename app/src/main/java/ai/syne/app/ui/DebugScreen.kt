@@ -4,11 +4,13 @@ import ai.syne.app.engine.Layer
 import ai.syne.app.signals.Channel
 import ai.syne.app.signals.ChannelState
 import ai.syne.app.signals.Gear
+import ai.syne.app.signals.ReplaySignals
 import ai.syne.app.signals.SignalHub
 import ai.syne.app.signals.SignalSource
 import ai.syne.app.signals.TurnSignal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -45,7 +45,7 @@ import java.util.Locale
  * 신호원 전환·재생 토글은 기어 P에서만.
  */
 @Composable
-fun DebugScreen(vm: DebugViewModel) {
+fun DebugScreen(vm: DebugViewModel, onClose: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val overLimit = ui.limitKmh?.let { ui.speedKmh > it } == true
     val engine = ui.engine
@@ -57,6 +57,10 @@ fun DebugScreen(vm: DebugViewModel) {
             .padding(32.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "←", color = Dim, fontSize = 28.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClose).padding(horizontal = 10.dp),
+            )
             Text("SYNE · debug", color = Fg, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(24.dp))
             Text(
@@ -72,6 +76,17 @@ fun DebugScreen(vm: DebugViewModel) {
             )
             Text("${ui.refreshHz}Hz", style = Mono, color = Dim, fontSize = 16.sp, modifier = Modifier.width(60.dp))
             Spacer(Modifier.weight(1f))
+            Text("코스", color = Dim, fontSize = 16.sp)
+            ReplaySignals.COURSES.keys.forEach { c ->
+                FilterChip(
+                    selected = ui.course == c,
+                    onClick = { vm.setCourse(c) },
+                    enabled = ui.parked,
+                    label = { Text(c, fontSize = 18.sp) },
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            Spacer(Modifier.width(20.dp))
             SignalHub.Mode.entries.forEach { m ->
                 FilterChip(
                     selected = ui.mode == m,
@@ -251,8 +266,3 @@ private val Dim = Color(0xFF8A8F98)
 private val Accent = Color(0xFF7AA2FF)
 private val Live = Color(0xFF5BD69B)
 private val Warn = Color(0xFFFF7A6B)
-
-@Composable
-fun SyneTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = darkColorScheme(), content = content)
-}

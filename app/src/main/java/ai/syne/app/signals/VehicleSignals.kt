@@ -31,11 +31,29 @@ interface VehicleSignals {
     /** 채널별 지원·연결 상태. 디버그 화면과 자동 전환 판단에 쓴다. */
     val channels: StateFlow<Map<Channel, ChannelState>>
 
+    /**
+     * 마지막으로 요청해 받은 현재 위치. **앱 내부 전용**(코스 클러스터링) — 화면·서버로 내보내지 않는다.
+     * 폴링하지 않고 [requestPosition] 때만 갱신된다(곡 시작·끝).
+     */
+    val position: StateFlow<GeoFix?>
+
+    /** 안내 중인 목적지. 경로가 없으면 null. 좌표는 내부 전용, 이름만 화면에 쓴다. */
+    val destination: StateFlow<DestinationRef?>
+
+    /** 현재 위치 1회 요청(결과는 [position]으로 비동기 도착) */
+    fun requestPosition()
+
     fun start()
     fun stop()
 }
 
 enum class SignalSource { NONE, REAL, REPLAY }
+
+/** 위치 1점. label은 내비가 주는 행정동 수준 주소(예: '수정구 시흥동') — 코스 이름에만 쓴다. */
+data class GeoFix(val lat: Double, val lon: Double, val label: String?, val atMs: Long)
+
+/** 목적지. routeDistanceM: 경로 시작 시 총 거리(여행 앨범 판정용) */
+data class DestinationRef(val name: String?, val lat: Double, val lon: Double, val routeDistanceM: Int?)
 
 enum class Gear { PARK, REVERSE, NEUTRAL, DRIVE, UNKNOWN }
 

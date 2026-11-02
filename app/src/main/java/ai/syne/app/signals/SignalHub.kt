@@ -53,6 +53,26 @@ class SignalHub(
     override val remainSec = follow<Int?>(null) { it.remainSec }
     override val speedLimitKmh = follow<Int?>(null) { it.speedLimitKmh }
     override val channels = follow(emptyMap<Channel, ChannelState>()) { it.channels }
+    override val position = follow<GeoFix?>(null) { it.position }
+    override val destination = follow<DestinationRef?>(null) { it.destination }
+
+    override fun requestPosition() {
+        active.value?.requestPosition()
+    }
+
+    private val _replayCourse = MutableStateFlow(ReplaySignals.COURSES.keys.first())
+    /** Replay에 쓸 데모 코스(A/B) */
+    val replayCourse: StateFlow<String> = _replayCourse.asStateFlow()
+
+    /** 데모 코스 선택. Replay 중이면 처음(P)부터 다시 재생한다. */
+    fun setReplayCourse(course: String) {
+        if (course !in ReplaySignals.COURSES) return
+        _replayCourse.value = course
+        if (running && _mode.value == Mode.REPLAY) activate(Mode.REPLAY)
+    }
+
+    /** 데모 주행은 반복하지 않는다: 도착(P) 후 그대로 정차. 코스를 다시 고르면 처음부터. */
+    private fun newReplay() = ReplaySignals(appContext, scope, ReplaySignals.COURSES.getValue(_replayCourse.value), loop = false)
 
     /** Replay 재생 위치(초). Replay가 아닐 땐 null. */
     val replayPositionSec: StateFlow<Float?> =
@@ -86,7 +106,7 @@ class SignalHub(
         SyneLog.i("SignalHub mode=$mode")
         when (mode) {
             Mode.REAL -> use(RealSignals(appContext, scope))
-            Mode.REPLAY -> use(ReplaySignals(appContext, scope))
+            Mode.REPLAY -> use(newReplay())
             Mode.AUTO -> {
                 val real = RealSignals(appContext, scope)
                 use(real)
@@ -103,7 +123,7 @@ class SignalHub(
                     } else {
                         SyneLog.w("AUTO → REPLAY fallback (real=${real.channels.value})")
                         real.stop()
-                        use(ReplaySignals(appContext, scope))
+                        use(newReplay())
                     }
                 }
             }

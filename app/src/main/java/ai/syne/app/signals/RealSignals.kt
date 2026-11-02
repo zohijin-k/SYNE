@@ -1,6 +1,7 @@
 package ai.syne.app.signals
 
 import ai.pleos.playground.navi.constants.NavigationStatus
+import ai.pleos.playground.navi.data.CurrentLocationInfo
 import ai.pleos.playground.navi.data.DestinationArrivedInfo
 import ai.pleos.playground.navi.data.DestinationInfo
 import ai.pleos.playground.navi.data.RouteStartInfo
@@ -71,6 +72,16 @@ class RealSignals(
     override val speedLimitKmh: StateFlow<Int?> = _limit.asStateFlow()
     override val channels: StateFlow<Map<Channel, ChannelState>> = _channels.asStateFlow()
 
+    private val _position = MutableStateFlow<GeoFix?>(null)
+    private val _destination = MutableStateFlow<DestinationRef?>(null)
+    override val position: StateFlow<GeoFix?> = _position.asStateFlow()
+    override val destination: StateFlow<DestinationRef?> = _destination.asStateFlow()
+    @Volatile private var routeDistanceM: Int? = null
+
+    override fun requestPosition() {
+        runCatching { navi?.getCurrentLocationInfo() }.onFailure { SyneLog.w("getCurrentLocationInfo failed: ${it.message}") }
+    }
+
     @Volatile private var stopped = false
     private var started = false
 
@@ -132,12 +143,24 @@ class RealSignals(
         override fun onRouteStarted(info: RouteStartInfo) {
             SyneLog.d("navi routeStarted duration=${info.duration} distance=${info.distance}")
             _remain.value = info.duration.takeIf { it > 0 }
+            routeDistanceM = info.distance.takeIf { it > 0 }
             startDestinationPolling()
         }
 
         override fun onDestinationInfo(info: DestinationInfo) {
             // 경로가 없을 때도 remainTime=0으로 응답한다(Pleos 에뮬레이터 확인) → 0 이하는 '경로 없음'
             _remain.value = info.remainTime.takeIf { it > 0 }
+            _destination.value = if (info.remainTime > 0) {
+                // 경로 시작 이벤트를 놓쳤으면 처음 본 남은 거리를 총 거리로 쓴다
+                if (routeDistanceM == null && info.remainDistance > 0) routeDistanceM = info.remainDistance
+                DestinationRef(info.name, info.latitude, info.longitude, routeDistanceM)
+            } else {
+                null
+            }
+        }
+
+        override fun onCurrentLocationInfo(info: CurrentLocationInfo) {
+            _position.value = GeoFix(info.latitude, info.longitude, info.address?.takeIf { it.isNotBlank() }, System.currentTimeMillis())
         }
 
         override fun onNavigationStatus(status: NavigationStatus) {
@@ -349,6 +372,7 @@ class RealSignals(
                     if (stopped) return@initialize
                     helper.addListener(naviListener)
                     helper.getDestinationInfo()
+                    helper.getCurrentLocationInfo()
                     setChannel(Channel.NAVI, ChannelState.LIVE)
                 },
                 { t ->
@@ -383,6 +407,8 @@ class RealSignals(
     private fun routeFinished() {
         stopDestinationPolling()
         _remain.value = null
+        // 도착 직후 엔딩에서 목적지 이름을 쓸 수 있도록 _destination은 유지, 다음 경로 시작 때 교체
+        routeDistanceM = null
     }
 
     // ------------------------------------------------------------------

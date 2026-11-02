@@ -1,5 +1,8 @@
 package ai.syne.app.engine
 
+import ai.syne.app.signals.DestinationRef
+import ai.syne.app.signals.GeoFix
+
 /** 1초 기록 한 줄(저장용) */
 class SampleRow(
     val t: Int,
@@ -30,6 +33,13 @@ class TripResult(
     /** 마지막 30초(피날레 포함) 인터리브 스테레오 16bit */
     val highlightPcm: ShortArray,
     val sampleRate: Int,
+    val genre: String,
+    /** 곡 시작 직후 받은 위치 (앱 내부 전용) */
+    val startFix: GeoFix?,
+    /** 엔딩 진입(P) 직후 받은 위치 (앱 내부 전용) */
+    val endFix: GeoFix?,
+    /** 곡 중 마지막으로 본 목적지 */
+    val destination: DestinationRef?,
 )
 
 /**

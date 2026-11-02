@@ -1,9 +1,11 @@
 {
-  "name": "SYNE demo trip",
-  "version": 1,
+  "name": "SYNE demo trip A",
+  "version": 2,
   "hz": 10,
   "durationSec": 120.0,
   "steeringSign": "positive=right",
+  "origin": {"lat": 37.3947, "lon": 127.1112, "label": "분당구 삼평동"},
+  "destination": {"name": "판교역 사무실", "lat": 37.396711, "lon": 127.10298, "distanceM": 981},
   "fields": ["t", "speedKmh", "steeringDeg", "brake", "turn", "gear", "remainSec", "speedLimitKmh", "xM", "yM"],
   "frames": [
     [0.0,0.0,0.0,0,"OFF","P",115,50,0.0,0.0],

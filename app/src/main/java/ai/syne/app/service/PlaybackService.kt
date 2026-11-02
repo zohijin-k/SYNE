@@ -140,7 +140,7 @@ class PlaybackService : Service() {
         playing = true
         audioManager.registerAudioPlaybackCallback(playbackCallback, null)
         val engine = syneApp.engine
-        engine.start(syneApp.signals)
+        engine.start(syneApp.signals, syneApp.genre.value.id)
         // 엔딩까지 끝나 엔진이 스스로 멈추면 서비스도 정리(저장은 SyneApp이 맡음)
         scope.launch {
             engine.state.map { it.playing }.filter { it }.first()

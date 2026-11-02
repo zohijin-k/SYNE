@@ -1,91 +1,152 @@
 package ai.syne.app.library
 
 import ai.syne.app.SyneLog
+import ai.syne.app.cover.CoverRenderer
 import ai.syne.app.engine.TripResult
+import ai.syne.app.signals.GeoFix
 import android.content.Context
+import android.graphics.Bitmap
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.util.Calendar
 import java.util.Locale
 
 class TripRepository(private val context: Context, private val db: SyneDatabase) {
 
-    /** 한 곡 결과를 DB + 하이라이트 WAV로 저장하고, DB에서 다시 읽어 요약을 로그로 남긴다. */
-    suspend fun save(result: TripResult): Long = withContext(Dispatchers.IO) {
-        val wavRel = "highlights/trip_${result.startedAtMs}.wav"
-        val wavFile = File(context.filesDir, wavRel)
-        val wavOk = runCatching { writeWav(wavFile, result.highlightPcm, result.sampleRate, channels = 2) }
-            .onFailure { SyneLog.e("highlight write failed", it) }
-            .isSuccess
+    private val dao get() = db.trips()
 
-        val id = db.trips().insertFull(
-            trip = TripEntity(
-                startedAt = result.startedAtMs,
-                endedAt = result.endedAtMs,
-                source = result.source,
-                genre = "lofi",
-                songSec = result.songSec,
-                bars = result.bars,
-                completed = result.completed,
-                noteCount = result.notes.size,
-                avgSmoothness = result.avgSmoothness,
-                hardBrakes = result.hardBrakes,
-                maxSpeedKmh = result.maxSpeedKmh,
-                highlightPath = if (wavOk) wavRel else null,
-            ),
-            samples = result.samples.map {
-                TripSampleEntity(0, it.t, it.speedKmh, it.steeringDeg, it.smoothness, it.layersMask, it.section.name)
-            },
-            notes = result.notes.map { NoteEntity(tripId = 0, t = it.t, pitch = it.pitch, dur = it.dur) },
-        )
+    /**
+     * 한 곡 결과 저장: 코스 분류(앨범·Vol.n) → 커버 PNG → 하이라이트 AAC → DB.
+     * 저장 후 DB에서 다시 읽어 요약을 로그로 남긴다(좌표는 로그에도 남기지 않는다).
+     */
+    suspend fun save(result: TripResult): Long = withContext(Dispatchers.IO) {
+        val stamp = result.startedAtMs
+
+        val coverRel = "covers/trip_$stamp.png"
+        val coverOk = runCatching {
+            val hour = Calendar.getInstance().apply { timeInMillis = stamp }.get(Calendar.HOUR_OF_DAY)
+            val bmp = CoverRenderer.render(result.samples, hour, seed = stamp)
+            File(context.filesDir, coverRel).apply { parentFile?.mkdirs() }.outputStream().use {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            bmp.recycle()
+        }.onFailure { SyneLog.e("cover render failed", it) }.isSuccess
+
+        val hlRel = "highlights/trip_$stamp.m4a"
+        val hlOk = runCatching {
+            AacEncoder.encode(result.highlightPcm, result.sampleRate, channels = 2, out = File(context.filesDir, hlRel))
+        }.onFailure { SyneLog.e("highlight AAC encode failed", it) }.isSuccess
+
+        val id = db.withTransaction {
+            val course = assignAlbum(result)
+            val tripId = dao.insertTrip(
+                TripEntity(
+                    startedAt = result.startedAtMs,
+                    endedAt = result.endedAtMs,
+                    source = result.source,
+                    genre = result.genre,
+                    songSec = result.songSec,
+                    bars = result.bars,
+                    completed = result.completed,
+                    noteCount = result.notes.size,
+                    avgSmoothness = result.avgSmoothness,
+                    hardBrakes = result.hardBrakes,
+                    maxSpeedKmh = result.maxSpeedKmh,
+                    highlightPath = if (hlOk) hlRel else null,
+                    albumId = course.albumId,
+                    volume = course.volume,
+                    routeDistanceM = course.routeDistanceM,
+                    coverPath = if (coverOk) coverRel else null,
+                ),
+            )
+            dao.insertSamples(
+                result.samples.map {
+                    TripSampleEntity(tripId, it.t, it.speedKmh, it.steeringDeg, it.smoothness, it.layersMask, it.section.name)
+                },
+            )
+            dao.insertNotes(result.notes.map { NoteEntity(tripId = tripId, t = it.t, pitch = it.pitch, dur = it.dur) })
+            dao.insertTags(
+                listOf(
+                    TagEntity(tripId, "genre:${result.genre}"),
+                    TagEntity(tripId, "kind:${course.kind.lowercase()}"),
+                    TagEntity(tripId, "source:${result.source.lowercase()}"),
+                ),
+            )
+            tripId
+        }
         logSummary(id)
         id
     }
 
+    private class CourseAssignment(val albumId: Long, val volume: Int, val kind: String, val routeDistanceM: Int)
+
+    /** 출발·도착을 반경 300m 장소로 묶고, (출발 장소 → 도착 장소) 코스의 앨범과 다음 Vol 번호를 정한다. */
+    private suspend fun assignAlbum(r: TripResult): CourseAssignment {
+        val start = r.startFix
+        val end = r.endFix ?: r.destination?.let { GeoFix(it.lat, it.lon, it.name, r.endedAtMs) }
+        if (start == null || end == null) {
+            val album = dao.albumByKey(CourseLogic.KEY_UNKNOWN)
+                ?: dao.album(dao.insertAlbum(AlbumEntity(0, CourseLogic.KEY_UNKNOWN, CourseLogic.KIND_COURSE, "위치 정보 없는 주행", null, null, System.currentTimeMillis())))!!
+            return CourseAssignment(album.id, dao.tripCountInAlbum(album.id) + 1, album.kind, r.destination?.routeDistanceM ?: 0)
+        }
+
+        val startPlace = matchOrCreatePlace(start.lat, start.lon, start.label ?: "출발지")
+        // 도착 장소 이름은 내비 목적지 이름 우선
+        val endName = r.destination?.name ?: end.label ?: "도착지"
+        val endPlace = matchOrCreatePlace(end.lat, end.lon, endName)
+
+        val straight = CourseLogic.distanceM(start.lat, start.lon, end.lat, end.lon)
+        val routeM = r.destination?.routeDistanceM?.takeIf { it > 0 } ?: straight.toInt()
+        val kind = if (CourseLogic.isTravel(r.destination?.routeDistanceM, straight)) CourseLogic.KIND_TRAVEL else CourseLogic.KIND_COURSE
+        val key = CourseLogic.courseKey(kind, startPlace.id, endPlace.id)
+        val album = dao.albumByKey(key) ?: run {
+            val name = CourseLogic.albumName(kind, startPlace.name, endPlace.name)
+            dao.album(dao.insertAlbum(AlbumEntity(0, key, kind, name, startPlace.id, endPlace.id, System.currentTimeMillis())))!!
+        }
+        return CourseAssignment(album.id, dao.tripCountInAlbum(album.id) + 1, kind, routeM)
+    }
+
+    private suspend fun matchOrCreatePlace(lat: Double, lon: Double, name: String): PlaceEntity {
+        val near = CourseLogic.nearestPlace(dao.places(), lat, lon)
+        return if (near != null) {
+            CourseLogic.merge(near, lat, lon).also { dao.updatePlace(it) }
+        } else {
+            val id = dao.insertPlace(PlaceEntity(lat = lat, lon = lon, name = name, visits = 1))
+            dao.place(id)!!
+        }
+    }
+
     /** DB에 실제로 들어간 값으로 요약 */
     suspend fun logSummary(id: Long) {
-        val dao = db.trips()
         val t = dao.trip(id) ?: return
+        val album = t.albumId?.let { dao.album(it) }
         val notes = dao.noteCount(id)
         val samples = dao.sampleCount(id)
         val sec = t.songSec.toInt()
-        val wav = t.highlightPath?.let { File(context.filesDir, it) }
-        val wavSec = wav?.takeIf { it.exists() }?.let { f ->
-            val rate = java.io.RandomAccessFile(f, "r").use { raf ->
-                raf.seek(24)
-                Integer.reverseBytes(raf.readInt()) // WAV 헤더의 샘플레이트(LE)
-            }
-            (f.length() - 44) / (2.0 * 2 * rate)
-        }
+        val hl = t.highlightPath?.let { File(context.filesDir, it) }?.takeIf { it.exists() }
+        val cover = t.coverPath?.let { File(context.filesDir, it) }?.takeIf { it.exists() }
         SyneLog.i(
             String.format(
                 Locale.US,
-                "TRIP #%d 저장 [%s%s] 곡 길이 %d:%02d (%d마디) · 노트 %d개 · 평균 부드러움 %.0f · 급제동 %d회 · " +
-                    "최고 %.0fkm/h · 1초 샘플 %d줄 · 하이라이트 %s",
-                t.id, t.source, if (t.completed) ", 완결" else ", 중단", sec / 60, sec % 60, t.bars, notes,
-                t.avgSmoothness, t.hardBrakes, t.maxSpeedKmh, samples,
-                if (wavSec != null) "${t.highlightPath} (${"%.1f".format(wavSec)}s)" else "없음",
+                "TRIP #%d 저장 → 앨범 '%s' Vol.%d [%s] · 곡 %d:%02d (%d마디%s) · 노트 %d · 부드러움 %.0f · 급제동 %d · " +
+                    "거리 %.1fkm · 샘플 %d · 커버 %s · 하이라이트 %s",
+                t.id, album?.name ?: "-", t.volume, album?.kind ?: "-", sec / 60, sec % 60, t.bars,
+                if (t.completed) ", 완결" else ", 중단", notes, t.avgSmoothness, t.hardBrakes, t.routeDistanceM / 1000.0, samples,
+                cover?.let { "${it.name} (${it.length() / 1024}KB)" } ?: "없음",
+                hl?.let { "${it.name} (${it.length() / 1024}KB)" } ?: "없음",
             ),
         )
     }
 
-    private fun writeWav(file: File, pcm: ShortArray, sampleRate: Int, channels: Int) {
-        file.parentFile?.mkdirs()
-        val dataBytes = pcm.size * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()); putInt(36 + dataBytes); put("WAVE".toByteArray())
-            put("fmt ".toByteArray()); putInt(16); putShort(1); putShort(channels.toShort())
-            putInt(sampleRate); putInt(sampleRate * channels * 2); putShort((channels * 2).toShort()); putShort(16)
-            put("data".toByteArray()); putInt(dataBytes)
-        }
-        val body = ByteBuffer.allocate(dataBytes).order(ByteOrder.LITTLE_ENDIAN)
-        body.asShortBuffer().put(pcm)
-        FileOutputStream(file).use {
-            it.write(header.array())
-            it.write(body.array())
-        }
-    }
+    // ---- 화면용 ----
+    fun albumCards() = dao.albumCards()
+    fun album(id: Long) = dao.albumFlow(id)
+    fun tracks(albumId: Long) = dao.tracksInAlbum(albumId)
+    fun track(id: Long) = dao.tripFlow(id)
+    fun playlist(genre: String) = dao.playlistByTag("genre:$genre")
+    fun playlistCount(genre: String) = dao.countByTag("genre:$genre")
+
+    fun file(rel: String?): File? = rel?.let { File(context.filesDir, it) }?.takeIf { it.exists() }
 }
