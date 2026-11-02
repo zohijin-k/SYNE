@@ -379,16 +379,20 @@ internal class TapeDeck(private val sr: Int) {
     private val bufR = FloatArray(size)
     private var w = 0L
 
-    // 워블: 0.55Hz ±38샘플(≈ ±0.3% @48k) + 0.13Hz 느린 흔들림
-    private val baseDelay = 96.0
+    // 워블: 0.55Hz, 기본 ±0.3%(wobble=1). 과속 '낡음'에서는 wobble≈6.7(±2%). 0이면 워블 없음.
+    // 기본 지연은 ±2% 깊이(≈278샘플)보다 커야 미래를 읽지 않는다.
+    private val baseDelay = 320.0
     private val depth1 = 0.003 * sr / (2 * Math.PI * 0.55)
+
+    /** 워블 깊이 배율(1 = ±0.3%) */
+    var wobble = 1f
     private val depth2 = 0.0008 * sr / (2 * Math.PI * 0.13)
     private var ph1 = 0.0
     private var ph2 = 0.25
     private val inc1 = 0.55 / sr
     private val inc2 = 0.13 / sr
 
-    /** 0 평소, 1 멈추는 중, 2 무음 */
+    /** 0 평소, 1 멈추는 중, 2 무음, 3 스핀업 */
     var mode = 0
         private set
     private var readPos = 0.0
@@ -400,7 +404,24 @@ internal class TapeDeck(private val sr: Int) {
     private val fadeStep = 1f / (0.012f * sr)
 
     private fun delayNow(): Double =
-        baseDelay + depth1 * Math.sin(2 * Math.PI * ph1) + depth2 * Math.sin(2 * Math.PI * ph2)
+        baseDelay + wobble * (depth1 * Math.sin(2 * Math.PI * ph1) + depth2 * Math.sin(2 * Math.PI * ph2))
+
+    // 스핀업: 무음 상태에서 피치 -12st → 0을 spinLen 동안 올리며 실시간 위치에 정확히 도착
+    private val spinLen = (0.25 * sr).toInt()
+    private var spinT = 0
+
+    /** 무음(2)에서 호출: 0.25초 동안 피치가 한 옥타브 아래에서 원래대로 올라오며 진입(3) */
+    fun spinUp() {
+        if (mode != 2) return
+        // 읽기 속도 합만큼 뒤에서 출발해야 끝날 때 실시간 위치와 맞는다(이음새 없음)
+        var sum = 0.0
+        for (i in 0 until spinLen) sum += spinRate(i)
+        readPos = (w - 1).toDouble() - delayNow() - (spinLen - sum)
+        spinT = 0
+        mode = 3
+    }
+
+    private fun spinRate(i: Int): Double = Math.pow(2.0, -(1.0 - i.toDouble() / spinLen)) // 0.5 → 1
 
     fun startStop() {
         if (mode != 0) return
@@ -450,6 +471,12 @@ internal class TapeDeck(private val sr: Int) {
                         silentSamples = 0
                     }
                 }
+                3 -> {
+                    readPos += spinRate(spinT)
+                    l[k] = read(bufL, readPos)
+                    r[k] = read(bufR, readPos)
+                    if (++spinT >= spinLen) mode = 0
+                }
                 else -> {
                     l[k] = 0f
                     r[k] = 0f
@@ -468,9 +495,14 @@ internal class Crackle(private val sr: Int, seed: Int) {
     private var clickR = 0f
     private var hissL = 0f
     private var hissR = 0f
+    /** 사용자·테스트용 양(0~1) */
     var level = 1f
 
+    /** 효과용 배율(과속 '낡음' 시 4 = +12dB, 엔딩 꼬리에서 0으로) */
+    var boost = 1f
+
     fun add(l: FloatArray, r: FloatArray, n: Int) {
+        val g = level * boost
         for (k in 0 until n) {
             if (rnd.unit() < clickProb) clickL = rnd.next() * 0.03f
             if (rnd.unit() < clickProb) clickR = rnd.next() * 0.03f
@@ -478,8 +510,29 @@ internal class Crackle(private val sr: Int, seed: Int) {
             clickR *= 0.55f
             hissL += 0.08f * (rnd.next() - hissL)
             hissR += 0.08f * (rnd.next() - hissR)
-            l[k] += (clickL + hissL * 0.004f) * level
-            r[k] += (clickR + hissR * 0.004f) * level
+            l[k] += (clickL + hissL * 0.004f) * g
+            r[k] += (clickR + hissR * 0.004f) * g
         }
+    }
+}
+
+/** 블록 단위 선형 램프(효과 파라미터용) */
+internal class LinRamp(var value: Float) {
+    private var target = value
+    private var step = 0f
+
+    fun set(to: Float, seconds: Float, sr: Int) {
+        target = to
+        val samples = (seconds * sr).coerceAtLeast(1f)
+        step = (to - value) / samples
+    }
+
+    /** n샘플 진행 후 현재 값 */
+    fun advance(n: Int): Float {
+        if (value != target) {
+            value += step * n
+            if ((step > 0 && value > target) || (step < 0 && value < target) || step == 0f) value = target
+        }
+        return value
     }
 }

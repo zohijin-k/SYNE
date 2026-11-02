@@ -16,6 +16,9 @@ import kotlin.random.Random
  */
 internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: FloatArray, val openHat: FloatArray) {
 
+    /** 리버스 심벌(라이저) — 테이프 스톱 뒤 재시작 직전 1박. 길이는 엔진이 박 길이로 만든다. */
+    fun reverseCymbal(sampleRate: Int, seconds: Float): FloatArray = synthReverseCymbal(sampleRate, seconds)
+
     companion object {
         fun load(assets: AssetManager, sampleRate: Int): DrumKit {
             fun pick(name: String, synth: () -> FloatArray): FloatArray {
@@ -37,6 +40,24 @@ internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: Flo
         fun synth(sampleRate: Int) = DrumKit(
             synthKick(sampleRate), synthSnare(sampleRate), synthHat(sampleRate, 0.05f), synthHat(sampleRate, 0.28f),
         )
+
+        private fun synthReverseCymbal(sr: Int, seconds: Float): FloatArray {
+            val n = (seconds * sr).toInt()
+            val rnd = Random(23)
+            var hp = 0f
+            var prev = 0f
+            var shimmer = 0.0
+            return FloatArray(n) { i ->
+                val p = i.toFloat() / n // 0 → 1
+                val noise = rnd.nextFloat() * 2f - 1f
+                hp = 0.92f * (hp + noise - prev) // 밝은 노이즈(심벌)
+                prev = noise
+                shimmer += (6_000.0 + 2_000.0 * p) / sr
+                val ring = sin(2 * PI * shimmer).toFloat() * 0.15f
+                val env = Math.pow(p.toDouble(), 2.6).toFloat() // 거꾸로 된 감쇠 = 점점 커짐
+                (hp * 0.85f + ring) * env * 0.55f
+            }
+        }
 
         private fun synthKick(sr: Int): FloatArray {
             val n = (0.45f * sr).toInt()

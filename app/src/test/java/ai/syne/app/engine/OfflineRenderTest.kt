@@ -21,7 +21,11 @@ class OfflineRenderTest {
 
     private class Frame(val speed: Float, val brake: Boolean, val gear: Gear = Gear.DRIVE, val limit: Int? = null, val turn: TurnSignal = TurnSignal.OFF)
 
+    /** 마지막 render에서 곡이 끝난(finished) 샘플 위치 */
+    private var finishedAt = -1
+
     private fun render(name: String, seconds: Float, drive: (Float) -> Frame, vinyl: Float = 1f): FloatArray {
+        finishedAt = -1
         val r = Renderer(sr, DrumKit.synth(sr), object : RendererSink {
             override fun onBar(info: BarInfo) {}
             override fun onFx(fx: FxState) {}
@@ -39,6 +43,7 @@ class OfflineRenderTest {
             r.updateControls(fr.speed, 0f, fr.brake, fr.turn, fr.gear, fr.limit, null, dt)
             r.render(buf, block)
             System.arraycopy(buf, 0, out, f * block * 2, block * 2)
+            if (r.finished && finishedAt < 0) finishedAt = (f + 1) * block
         }
         writeWav(File("build/syne-audio/$name.wav"), out)
         return out
@@ -87,13 +92,15 @@ class OfflineRenderTest {
     }
 
     @Test fun `급제동은 1초 안에 테이프 스톱으로 거의 무음이 된다`() {
-        val x = render("hard_brake", 26f, cruiseThen(18f) { t ->
+        val x = render("hard_brake", 28f, cruiseThen(18f) { t ->
             Frame((50f - 22f * t).coerceAtLeast(10f), true) // 약 6 m/s²
         })
         val before = rmsDb(x, 15f, 17.5f)
         val gap = (0..30).minOf { rmsDb(x, 18f + it * 0.05f, 18.25f + it * 0.05f) } // 18~19.75초 사이 가장 조용한 0.25초
-        println("hard brake: before=%.1f dB, quietest=%.1f dB".format(before, gap))
+        val back = rmsDb(x, 23f, 26f) // 리버스 심벌 → 다음 마디 첫 박 스핀업 이후
+        println("hard brake: before=%.1f dB, quietest=%.1f dB, after restart=%.1f dB".format(before, gap, back))
         assertTrue("before=$before gap=$gap", gap < before - 25)
+        assertTrue("back=$back gap=$gap", back > gap + 25)
     }
 
     @Test fun `과속은 즉시 먹먹해지고 제한속도 아래로 오면 다시 맑아진다`() {
@@ -127,14 +134,25 @@ class OfflineRenderTest {
         assertTrue("again=$again stopped=$stopped", again > stopped + 10)
     }
 
+    @Test fun `과속은 낡은 테이프처럼 - 들어보기용 WAV`() {
+        render("over_limit_worn", 34f, cruiseThen(18f) { t ->
+            if (t < 8f) Frame(62f, false, limit = 50) else Frame(45f, false, limit = 50)
+        })
+    }
+
     @Test fun `파일로 들어보기 - 방향지시등 좌우와 엔딩 꼬리`() {
         render("turn_signal", 20f, cruiseThen(12f) { t ->
             Frame(50f, false, turn = if (t < 4f) TurnSignal.LEFT else TurnSignal.RIGHT)
         })
-        val x = render("ending_tail", 40f, cruiseThen(14f) { t ->
+        val x = render("ending_tail", 44f, cruiseThen(14f) { t ->
             if (t < 6f) Frame((50f * (1 - t / 6f)).coerceAtLeast(0f), true) else Frame(0f, true, Gear.PARK)
         })
-        assertTrue(abs(x.last()) < 1e-3f)
+        assertTrue("곡이 끝나야 함", finishedAt > 0)
+        // 끝나기 직전 0.5초는 크랙클까지 포함해 완전 무음
+        val from = (finishedAt - (0.5f * sr).toInt()) * 2
+        val maxAbs = (from until finishedAt * 2).maxOf { abs(x[it]) }
+        println("ending: finished at %.2fs, max |x| in last 0.5s = %.6f".format(finishedAt.toFloat() / sr, maxAbs))
+        assertTrue("maxAbs=$maxAbs", maxAbs == 0f)
     }
 
     private fun writeWav(f: File, pcm: FloatArray) {

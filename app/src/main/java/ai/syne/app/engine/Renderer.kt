@@ -45,9 +45,10 @@ internal interface RendererSink {
  *
  * 편성(어떤 레이어가 연주되는가)은 마디 경계(onBar)에서만 바뀐다.
  * 운전 반응 효과는 심사위원이 1초 안에 알아챌 수 있도록 '즉시' 걸린다:
- * - 급제동: 테이프 스톱(0.6초 피치 하강) → 1박 이상 무음 → 다음 박에 킥과 함께 드럼부터 재진입
+ * - 급제동: 테이프 스톱(0.6초 피치 하강) → 무음 → 마디 마지막 1박 리버스 심벌 → 다음 마디 첫 박에 테이프 스핀업(-12st→0, 0.25초)으로 전체 동시 진입
  * - 신호 정차: 정지 순간 드럼·베이스·keys·멜로디 OFF, 패드가 숨 쉬듯 + 리버브 꼬리 3초 / 출발(5km/h↑) 시 킥 한 방과 드럼 복귀
- * - 제한속도 초과: 마스터 로우패스 450Hz(0.5초 램프) + 멜로디 제거 / 복귀 시 1마디에 걸쳐 다시 맑아짐
+ * - 제한속도 초과 = '곡이 낡는다': 0.5초 램프로 마스터 로우패스 450Hz + 테이프 워블 ±0.3%→±2% + 크랙클 +12dB, 멜로디 제거
+ *   / 제한속도 이하로 오면 1마디에 걸쳐 원상 복구
  */
 internal class Renderer(
     private val sr: Int,
@@ -79,7 +80,12 @@ internal class Renderer(
         private const val OVER_LP_HZ = 450f
         private const val OPEN_HZ = 18_000f
         private const val OVER_RAMP_SEC = 0.5f
-        private const val TAIL_SEC = 3f
+        private const val TAIL_FADE_SEC = 2f // 엔딩 뒤 리버브·패드·크랙클·워블이 함께 0으로
+        private const val TAIL_SILENCE_SEC = 0.5f // 마지막은 완전 무음
+        /** 테이프 스톱 뒤 리버스 심벌 전 최소 무음(박). 부족하면 다음 마디 4박까지 기다린다. */
+        private const val MIN_SILENCE_BEATS = 0.5f
+        private const val WORN_WOBBLE = 6.67f // ±0.3% × 6.67 ≈ ±2%
+        private const val WORN_CRACKLE = 4f // +12dB
         private const val REVERB_WET = 0.55f
         private const val SWING = 0.12
     }
@@ -104,7 +110,7 @@ internal class Renderer(
     var ended = false
         private set
 
-    /** 엔딩 뒤 리버브 꼬리 3초까지 다 울렸는가(오디오 종료 가능) */
+    /** 엔딩 뒤 꼬리(2초 페이드 + 0.5초 무음)까지 끝났는가(오디오 종료 가능) */
     var finished = false
         private set
 
@@ -136,11 +142,14 @@ internal class Renderer(
     private var restartForce = false // 출발 직후 다음 마디까지 드럼·베이스 강제 ON
     private var overNow = false
     private var settleLatched = 1f
-    private var reentryMute = 0 // 테이프 스톱 재진입 후 드럼 외 레이어 대기(샘플)
+    private var riserArmed = false // 테이프 무음 중 리버스 심벌을 걸어 두었는가(다음 마디 첫 박에 스핀업)
     private var sendBoost = 1f
     private var sendBoostTarget = 1f
     private var tailLeft = -1
-    private val tailLen = (TAIL_SEC * sr).toInt()
+    private val tailFadeLen = (TAIL_FADE_SEC * sr).toInt()
+    private val tailLen = tailFadeLen + (TAIL_SILENCE_SEC * sr).toInt()
+    private val wobbleRamp = LinRamp(1f)
+    private val crackleRamp = LinRamp(1f)
     private var lastFx = FxState()
 
     private val settling: Boolean get() = settleLatched < 0.999f
@@ -165,6 +174,12 @@ internal class Renderer(
     private val melodyVoices = Array(10) { SynthVoice(sr) }
     private val drumVoices = Array(12) { SampleVoice() }
     private val accentVoices = Array(8) { SampleVoice() }
+
+    /** 테이프 '뒤'에 더하는 소리(무음 중에도 들려야 하는 리버스 심벌) */
+    private val riser = kit.reverseCymbal(sr, beatSamples.toFloat() / sr)
+    private val postVoice = SampleVoice()
+    private val postL = FloatArray(BLOCK)
+    private val postR = FloatArray(BLOCK)
 
     // ---------------- 버스·마스터 ----------------
     private val busL = Array(NB) { FloatArray(BLOCK) }
@@ -261,10 +276,14 @@ internal class Renderer(
             overNow = over
             if (over) {
                 rampLowpass(OVER_LP_HZ, OVER_RAMP_SEC)
-                SyneLog.d("OVER LIMIT ${"%.0f".format(speedKmh)}>$speedLimitKmh → 로우패스 ${OVER_LP_HZ.toInt()}Hz·멜로디 OFF")
+                wobbleRamp.set(WORN_WOBBLE, OVER_RAMP_SEC, sr)
+                crackleRamp.set(WORN_CRACKLE, OVER_RAMP_SEC, sr)
+                SyneLog.d("OVER LIMIT ${"%.0f".format(speedKmh)}>$speedLimitKmh → 낡은 테이프(LP ${OVER_LP_HZ.toInt()}Hz·워블 ±2%·크랙클 +12dB)·멜로디 OFF")
             } else {
                 rampLowpass(OPEN_HZ, barSec)
-                SyneLog.d("UNDER LIMIT → 1마디에 걸쳐 다시 맑게")
+                wobbleRamp.set(1f, barSec, sr)
+                crackleRamp.set(1f, barSec, sr)
+                SyneLog.d("UNDER LIMIT → 1마디에 걸쳐 원상 복구")
             }
         }
 
@@ -289,6 +308,8 @@ internal class Renderer(
             busL[b].fill(0f, 0, n)
             busR[b].fill(0f, 0, n)
         }
+        postL.fill(0f, 0, n)
+        postR.fill(0f, 0, n)
         var i = 0
         while (i < n) {
             val until = ceil(nextStepAt - clock).toInt()
@@ -345,19 +366,20 @@ internal class Renderer(
         reverb.process(sendL, sendR, mixL, mixR, n, REVERB_WET * sendBoost)
 
         hiCut.process(mixL, mixR, 0, n)
-        tape.process(mixL, mixR, n) // 워블 · 테이프 스톱 · 무음
+        tape.wobble = wobbleRamp.advance(n)
+        tape.process(mixL, mixR, n) // 워블 · 테이프 스톱 · 무음 · 스핀업
+        for (k in 0 until n) { // 리버스 심벌은 테이프 무음 중에도 들리도록 테이프 뒤에
+            mixL[k] += postL[k]
+            mixR[k] += postR[k]
+        }
 
-        // 마스터 게인 · 엔딩 꼬리 페이드 · 소프트 클립
+        // 마스터 게인 · 소프트 클립
         var mg = masterGain
         val mt = masterTarget
         for (k in 0 until n) {
             mg += (mt - mg) * masterK
-            val f = if (tailLeft >= 0) {
-                val left = (tailLeft - k).coerceAtLeast(0).toFloat() / tailLen
-                left * left // 엔딩 뒤 3초 꼬리를 부드럽게 0으로
-            } else 1f
-            mixL[k] = softClip(mixL[k] * mg * f)
-            mixR[k] = softClip(mixR[k] * mg * f)
+            mixL[k] = softClip(mixL[k] * mg)
+            mixR[k] = softClip(mixR[k] * mg)
         }
         masterGain = mg
 
@@ -375,19 +397,25 @@ internal class Renderer(
             }
             if (lpT >= lpLen && lpToLog >= ln(OPEN_HZ) - 0.01f) lpActive = false // 다 열렸으면 우회
         }
+        crackle.boost = crackleRamp.advance(n)
         crackle.add(mixL, mixR, n)
+
+        // 엔딩 꼬리: 리버브·패드·크랙클·워블 모두 함께 2초에 걸쳐 0 → 마지막 0.5초 완전 무음
         for (k in 0 until n) {
-            out[2 * k] = mixL[k].coerceIn(-1f, 1f)
-            out[2 * k + 1] = mixR[k].coerceIn(-1f, 1f)
+            val f = if (finished) 0f else if (tailLeft >= 0) {
+                val elapsed = tailLen - (tailLeft - k)
+                if (elapsed >= tailFadeLen) 0f else (1f - elapsed.toFloat() / tailFadeLen).let { it * it }
+            } else 1f
+            out[2 * k] = (mixL[k] * f).coerceIn(-1f, 1f)
+            out[2 * k + 1] = (mixR[k] * f).coerceIn(-1f, 1f)
         }
 
         if (tailLeft >= 0) {
             tailLeft -= n
             if (tailLeft <= 0) finished = true
         }
-        if (reentryMute > 0) reentryMute -= n
 
-        val fx = FxState(tapeStop = tape.mode != 0 || reentryMute > 0, stopHold = stopHold, overLimit = overNow, settling = settling)
+        val fx = FxState(tapeStop = tape.mode != 0, stopHold = stopHold, overLimit = overNow, settling = settling)
         if (fx != lastFx) {
             lastFx = fx
             sink.onFx(fx)
@@ -398,7 +426,6 @@ internal class Renderer(
         if (b == B_ACCENT) return 1f
         var t = if (restartForce && (b == B_DRUMS || b == B_BASS)) 1f else busBase[b]
         if (t == 0f) return 0f
-        if (reentryMute > 0 && b != B_DRUMS) return 0f
         if (stopHold && (b == B_BASS || b == B_DRUMS || b == B_KEYS || b == B_MELODY)) return 0f
         if (overNow && b == B_MELODY) return 0f
         if ((b == B_KEYS || b == B_MELODY) && settleLatched < 1f) {
@@ -417,6 +444,7 @@ internal class Renderer(
         for (v in keysVoices) v.render(busL[B_KEYS], busR[B_KEYS], off, len)
         for (v in melodyVoices) v.render(busL[B_MELODY], busR[B_MELODY], off, len)
         for (v in accentVoices) v.render(busL[B_ACCENT], busR[B_ACCENT], off, len)
+        postVoice.render(postL, postR, off, len)
     }
 
     private fun busHasVoices(b: Int): Boolean = when (b) {
@@ -441,7 +469,9 @@ internal class Renderer(
                 ended = true
                 tailLeft = tailLen
                 sendBoostTarget = 2.5f
-                SyneLog.d("bar $bar: 엔딩 완결 → 리버브 꼬리 ${TAIL_SEC.toInt()}초")
+                wobbleRamp.set(0f, TAIL_FADE_SEC, sr)
+                crackleRamp.set(0f, TAIL_FADE_SEC, sr)
+                SyneLog.d("bar $bar: 엔딩 완결 → 꼬리 ${TAIL_FADE_SEC.toInt()}초 페이드 + ${TAIL_SILENCE_SEC}초 무음")
             }
             return
         }
@@ -516,13 +546,19 @@ internal class Renderer(
         if (s == 0) onBar()
         if (ended) return
 
-        // 테이프 스톱 후: 1박 이상 무음 → 박 경계에서 킥과 함께 드럼부터 재진입, 나머지는 1박 뒤
-        if (tape.mode == 2 && s % MusicTheory.STEPS_PER_BEAT == 0 && tape.silentSamples >= beatSamples) {
-            tape.resume()
-            reentryMute = beatSamples
-            for (b in 0 until NB) if (b != B_DRUMS && b != B_ACCENT) busGain[b] = 0f
-            drum(kit.kick, 1f)
-            SyneLog.d("TAPE resume → 드럼부터 재진입 (bar $bar step $s)")
+        // 테이프 스톱 후 무음: 마디 마지막 박에 리버스 심벌 → 다음 마디 첫 박에 스핀업으로 전체 동시 진입
+        if (tape.mode == 2) {
+            if (s == 0 && riserArmed) {
+                riserArmed = false
+                tape.spinUp()
+                SyneLog.d("TAPE spin-up → 전체 레이어 동시 진입 (bar $bar)")
+            } else if (s == MusicTheory.STEPS_PER_BAR - MusicTheory.STEPS_PER_BEAT && !riserArmed &&
+                tape.silentSamples >= MIN_SILENCE_BEATS * beatSamples
+            ) {
+                riserArmed = true
+                postVoice.trigger(riser, 1f, 0f, 0, clock)
+                SyneLog.d("TAPE riser (bar $bar 4박)")
+            }
         }
 
         if (planner.section == Section.ENDING) {
