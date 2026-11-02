@@ -160,22 +160,20 @@ fun TrackScreen(vm: MainViewModel, tripId: Long) {
                     Stat("완성도", if (t.completed) "완결" else "중단")
                 }
                 Spacer(Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(40.dp))
-                            .background(if (playingThis) Syne.SurfaceHi else Syne.Accent)
-                            .clickable(enabled = t.highlightPath != null) { vm.toggleHighlight(t) }
-                            .padding(horizontal = 40.dp, vertical = 20.dp),
-                    ) {
-                        Text(
-                            if (playingThis) "■  멈추기" else "▶  하이라이트 30초",
-                            style = Syne.Heading.copy(color = if (playingThis) Syne.Fg else Syne.Bg),
-                        )
-                    }
-                    Spacer(Modifier.width(24.dp))
-                    Text("마지막 30초 · 피날레 포함", style = Syne.Label)
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(40.dp))
+                        .background(if (playingThis) Syne.SurfaceHi else Syne.Accent)
+                        .clickable(enabled = t.highlightPath != null) { vm.toggleHighlight(t) }
+                        .padding(horizontal = 40.dp, vertical = 20.dp),
+                ) {
+                    Text(
+                        if (playingThis) "■  멈추기" else "▶  하이라이트 30초",
+                        style = Syne.Heading.copy(color = if (playingThis) Syne.Fg else Syne.Bg),
+                    )
                 }
+                Spacer(Modifier.height(12.dp))
+                Text("마지막 30초 · 피날레 포함", style = Syne.Label)
                 Spacer(Modifier.height(8.dp))
             }
         }

@@ -8,7 +8,7 @@
 3. Device Manager → Create device → Automotive → Pleos Connect v2.1.0 → API 34
    - Advanced: Default boot = Cold, RAM = 4GB
 4. Virtual Console(조향·브레이크·기어·속도 조작): 에뮬레이터 2.1.0 이상. 별도 가이드 "Pleos Connect Virtual Console Setup Guide"
-   - 다른 참가자 기록: `adb forward tcp:8088 tcp:8088` 후 HTTP로 조작
+   - 커뮤니티 공유 정보(공식 문서 아님): `adb forward tcp:8088 tcp:8088` 후 HTTP로 조작
      예) PUT http://127.0.0.1:8088/vehicle/controls?speed=30&brake=60&steering=25
          PUT http://127.0.0.1:8088/vehicle/gear?gear=Drive
      1초마다 POST /browser/session?client=<id> 하트비트 필요
@@ -84,7 +84,7 @@ object : NaviHelperEventListener {
 - 에뮬레이터에서는 차량을 실제 경로 위로 이동시킬 수 없음 → 시연은 ReplaySignals로
 
 ## 주행 제한
-- 매니페스트 activity에 distractionOptimized=true 메타데이터 선언 시 D/30km/h에서도 가려지지 않음(타 참가자 확인)
+- 매니페스트 activity에 distractionOptimized=true 메타데이터 선언 시 D/30km/h에서도 가려지지 않음(커뮤니티 공유 정보, 미검증)
 - CarUxRestrictionsManager로 제한 상태 감지 → 정차 전용 화면 잠금
 - 음악/오디오 카테고리는 주행 중 사용 가능 범위에 포함
 
