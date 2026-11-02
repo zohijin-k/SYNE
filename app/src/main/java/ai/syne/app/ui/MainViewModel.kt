@@ -9,6 +9,8 @@ import ai.syne.app.library.AlbumEntity
 import ai.syne.app.library.TripEntity
 import ai.syne.app.service.PlaybackService
 import ai.syne.app.signals.Gear
+import ai.syne.app.signals.ReplaySignals
+import ai.syne.app.signals.SignalHub
 import ai.syne.app.syneApp
 import android.app.Application
 import android.media.AudioAttributes
@@ -89,9 +91,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val playing: StateFlow<Boolean> = syne.engine.state.map { it.playing }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** 실차 출발: Replay로 두었으면 실차(AUTO: 실패 시 Replay 자동 전환)로 되돌린 뒤 재생 */
     fun toggleSong() {
         val ctx = getApplication<Application>()
-        if (playing.value) PlaybackService.stop(ctx) else PlaybackService.play(ctx)
+        if (playing.value) {
+            PlaybackService.stop(ctx)
+            return
+        }
+        if (syne.signals.mode.value == SignalHub.Mode.REPLAY) syne.signals.setMode(SignalHub.Mode.AUTO)
+        PlaybackService.play(ctx)
+    }
+
+    // ---------- 데모 주행(시연용): 개발자 메뉴 없이 홈에서 한 번에 ----------
+    val demoCourses: List<String> = ReplaySignals.COURSES.keys.toList()
+    val demoCourse: StateFlow<String> = syne.signals.replayCourse
+
+    fun selectDemoCourse(course: String) {
+        // 재생 중이 아닐 때 고르기만 한다(Replay 중이면 허브가 처음부터 다시 재생)
+        if (!playing.value) syne.signals.setReplayCourse(course)
+    }
+
+    /** 데모 주행 시작: Replay 모드로 바꾸고 선택한 코스를 처음(P)부터 재생하면서 곡을 시작 */
+    fun startDemo() {
+        if (playing.value) return
+        val hub = syne.signals
+        if (hub.mode.value == SignalHub.Mode.REPLAY) hub.setReplayCourse(hub.replayCourse.value) // 처음부터
+        else hub.setMode(SignalHub.Mode.REPLAY)
+        SyneLog.i("데모 주행 시작: 코스 ${hub.replayCourse.value}")
+        PlaybackService.play(getApplication())
     }
 
     // ---------- 보관함 ----------

@@ -38,6 +38,7 @@ fun HomeScreen(vm: MainViewModel) {
     val genre by vm.genre.collectAsStateWithLifecycle()
     val playing by vm.playing.collectAsStateWithLifecycle()
     val count by vm.playlistCount.collectAsStateWithLifecycle()
+    val demoCourse by vm.demoCourse.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize().background(Syne.Bg).padding(horizontal = 64.dp, vertical = 48.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -89,9 +90,41 @@ fun HomeScreen(vm: MainViewModel) {
                 style = Syne.Body.copy(color = Syne.Dim),
             )
         }
+
+        // 데모 주행: 실제 차량 없이 녹화된 2분 주행으로 전체 흐름(주행 → 앨범 → 트랙)을 시연
+        Spacer(Modifier.height(28.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(40.dp))
+                    .border(1.5.dp, if (playing) Syne.Line else Syne.Dim, RoundedCornerShape(40.dp))
+                    .clickable(enabled = !playing) { vm.startDemo() }
+                    .padding(horizontal = 36.dp, vertical = 18.dp),
+            ) {
+                Text("▶  데모 주행", style = Syne.Heading.copy(color = if (playing) Syne.Faint else Syne.Fg))
+            }
+            Spacer(Modifier.width(20.dp))
+            vm.demoCourses.forEach { c ->
+                val selected = c == demoCourse
+                Text(
+                    DEMO_LABEL[c] ?: "코스 $c",
+                    style = Syne.Body.copy(color = if (selected) Syne.Fg else Syne.Faint),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !playing) { vm.selectDemoCourse(c) }
+                        .border(1.dp, if (selected) Syne.Dim else Color.Transparent, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Text("녹화된 약 2분 주행", style = Syne.Label)
+        }
         Spacer(Modifier.weight(1.2f))
     }
 }
+
+private val DEMO_LABEL = mapOf("A" to "코스 A · 출근길", "B" to "코스 B · 카페 가는 길")
 
 @Composable
 private fun GenreCard(g: Genre, selected: Boolean, playlistCount: Int?, onClick: () -> Unit) {

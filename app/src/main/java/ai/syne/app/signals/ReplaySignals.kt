@@ -70,8 +70,14 @@ class ReplaySignals(
     private val jitterX = (Math.random() * 2 - 1) * 28.0
     private val jitterY = (Math.random() * 2 - 1) * 28.0
 
+    @Volatile private var positionPending = false
+
     override fun requestPosition() {
-        val t = trip ?: return
+        val t = trip ?: run {
+            positionPending = true // 데모 파일 로딩 전이면 로딩 직후 응답(곡 시작 위치가 빠지지 않게)
+            return
+        }
+        positionPending = false
         val o = t.origin ?: return
         val f = current
         val (lat, lon) = o.offset((f?.xM ?: 0f) + jitterX, (f?.yM ?: 0f) + jitterY)
@@ -106,6 +112,7 @@ class ReplaySignals(
                 _destination.value = DestinationRef(d.name, lat, lon, d.distanceM)
             }
             _channels.value = Channel.entries.associateWith { ChannelState.LIVE }
+            if (positionPending) requestPosition()
             do {
                 playOnce(trip)
                 if (loop) {
