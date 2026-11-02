@@ -41,15 +41,32 @@ object MusicTheory {
     /** 조향각 → 패닝 -0.8(왼쪽) ~ +0.8(오른쪽) */
     fun steeringToPan(steeringDeg: Float): Float = (steeringDeg / 120f).coerceIn(-0.8f, 0.8f)
 
-    class Chord(val name: String, val bassMidi: Int, val notes: IntArray)
+    /**
+     * triad: 기본 3화음(패드), ext: [7th, 9th] — 부드러운 주행이 이어질 때 RICH 레이어로 얹는다.
+     * keys는 triad + 7th 4음.
+     */
+    class Chord(val name: String, val bassMidi: Int, val triad: IntArray, val ext: IntArray) {
+        val keys: IntArray = triad + ext[0]
+    }
 
     /** i – VI – III – VII, 마디당 1코드 */
     val PROGRESSION = arrayOf(
-        Chord("Am7", 45, intArrayOf(57, 60, 64, 67)),
-        Chord("Fmaj7", 41, intArrayOf(53, 57, 60, 64)),
-        Chord("Cmaj7", 48, intArrayOf(55, 59, 60, 64)),
-        Chord("G6", 43, intArrayOf(55, 59, 62, 64)),
+        Chord("Am", 45, intArrayOf(57, 60, 64), intArrayOf(67, 71)), // + G(7), B(9)
+        Chord("Fmaj", 41, intArrayOf(53, 57, 60), intArrayOf(64, 67)), // + E(maj7), G(9)
+        Chord("C", 48, intArrayOf(55, 60, 64), intArrayOf(71, 74)), // + B(maj7), D(9)
+        Chord("G", 43, intArrayOf(55, 59, 62), intArrayOf(65, 69)), // + F(7), A(9)
     )
+
+    /** 엔딩 4마디 코드: F – G – Am – Am(울림) */
+    val ENDING_CHORDS = intArrayOf(1, 3, 0, 0)
+
+    /** 엔딩 리드: 마디별 (16분 위치, 펜타토닉 도수). 마지막은 A4(도수 5)로 끝난다. */
+    val ENDING_LEAD_STEPS = arrayOf(intArrayOf(0, 4, 8, 12), intArrayOf(0, 4, 8, 12), intArrayOf(0))
+    val ENDING_LEAD_DEGREES = arrayOf(intArrayOf(8, 7, 6, 5), intArrayOf(7, 6, 4, 2), intArrayOf(5))
+
+    /** 클라이맥스에서 리드가 추가로 치는 16분 위치와, 몇 번째 기본음에서 3도(+2도수) 위로 응답하는지 */
+    val LEAD_CLIMAX_EXTRA_STEPS = intArrayOf(2, 10)
+    val LEAD_CLIMAX_EXTRA_FROM = intArrayOf(0, 3)
 
     /** 리드 리듬(16분 위치)과 코드별 기본 모티프(펜타토닉 도수). 조향 오프셋이 여기에 더해진다. */
     val LEAD_STEPS = intArrayOf(0, 3, 6, 8, 11, 14)

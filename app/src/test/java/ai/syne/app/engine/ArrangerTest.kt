@@ -50,14 +50,9 @@ class ArrangerTest {
         repeat(6) { assertTrue(a.onBar(66f, 60, false).size < under) }
     }
 
-    @Test fun `급제동 판정은 0_5초 이상 연속, 한 번 누름에 한 번`() {
-        val d = BrakeHoldDetector(0.5f)
-        assertFalse(d.update(true, 0.3f))
-        assertTrue(d.update(true, 0.25f))
-        assertFalse(d.update(true, 1f)) // 계속 밟고 있어도 다시 안 터짐
-        assertFalse(d.update(false, 0.1f))
-        assertFalse(d.update(true, 0.4f)) // 짧게 밟음
-        assertFalse(d.update(false, 0.1f))
+    @Test fun `구간 상한은 줄이기만 한다`() {
+        assertEquals(listOf(PAD, BASS, DRUMS), Arranger().onBar(70f, null, parked = false, maxLayers = 3))
+        assertEquals(listOf(PAD), Arranger().onBar(0f, null, parked = false, maxLayers = 5))
     }
 
     @Test fun `리드는 항상 A 마이너 펜타토닉 안의 음`() {

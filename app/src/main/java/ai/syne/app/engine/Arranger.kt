@@ -1,7 +1,13 @@
 package ai.syne.app.engine
 
-/** 아래 → 위 순서. 제한속도 초과 시 위에서부터 하나씩 뺀다. */
-enum class Layer { PAD, BASS, DRUMS, KEYS, LEAD }
+/**
+ * 아래 → 위 순서. 제한속도 초과 시 위에서부터 하나씩 뺀다.
+ * RICH(패드의 7th·9th 화음)는 속도와 무관하게 '부드러운 주행 30초 유지'로만 붙는 보상 레이어.
+ */
+enum class Layer { PAD, BASS, DRUMS, KEYS, LEAD, RICH }
+
+/** 레이어 집합 ↔ 비트마스크(기록용) */
+fun List<Layer>.toMask(): Int = fold(0) { m, l -> m or (1 shl l.ordinal) }
 
 /**
  * 마디 경계마다 호출되어 다음 마디의 편성을 정한다. 오디오 스레드 전용(동기화 없음), 순수 로직.
@@ -20,7 +26,10 @@ class Arranger {
     var removedByLimit = 0
         private set
 
-    fun onBar(speedKmh: Float, speedLimitKmh: Int?, parked: Boolean): List<Layer> {
+    /**
+     * @param maxLayers 곡 구간(SongPlanner)이 거는 상한. 줄이기만 하고 늘리지는 않는다.
+     */
+    fun onBar(speedKmh: Float, speedLimitKmh: Int?, parked: Boolean, maxLayers: Int = 5): List<Layer> {
         if (parked) {
             level = 0
         } else {
@@ -35,7 +44,7 @@ class Arranger {
             (removedByLimit - 1).coerceAtLeast(0)
         }
         // 초과에서 복귀하며 레벨이 내려간 경우에도 PAD는 항상 남는다
-        return full.take((full.size - removedByLimit).coerceAtLeast(1))
+        return full.take((full.size - removedByLimit).coerceAtLeast(1)).take(maxLayers.coerceAtLeast(1))
     }
 
     companion object {
@@ -51,25 +60,5 @@ class Arranger {
             listOf(Layer.PAD, Layer.BASS, Layer.DRUMS, Layer.KEYS),
             listOf(Layer.PAD, Layer.BASS, Layer.DRUMS, Layer.KEYS, Layer.LEAD),
         )
-    }
-}
-
-/** 브레이크를 holdSec 이상 연속으로 밟으면 한 번만 true. 떼면 재무장. */
-class BrakeHoldDetector(private val holdSec: Float = 0.5f) {
-    private var heldSec = 0f
-    private var fired = false
-
-    fun update(pressed: Boolean, dtSec: Float): Boolean {
-        if (!pressed) {
-            heldSec = 0f
-            fired = false
-            return false
-        }
-        heldSec += dtSec
-        if (!fired && heldSec >= holdSec) {
-            fired = true
-            return true
-        }
-        return false
     }
 }

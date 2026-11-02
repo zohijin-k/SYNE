@@ -18,8 +18,13 @@ data class EngineState(
     val bar: Int = 0,
     val chord: String = "",
     val layers: List<Layer> = emptyList(),
+    val section: Section? = null,
+    val navBased: Boolean = false,
     val sweeping: Boolean = false,
     val removedByLimit: Int = 0,
+    val smoothness: Int = 100,
+    val hardBrakes: Int = 0,
+    val settling: Boolean = false,
     val ducked: Boolean = false,
     val muted: Boolean = false,
     val sampleRate: Int = 0,
@@ -27,16 +32,20 @@ data class EngineState(
 
 /**
  * AudioTrack 기반 실시간 합성 엔진(Lo-fi 팩).
- * 전용 오디오 스레드가 블록(1024프레임)마다 차량 신호의 최신값(StateFlow.value)을 읽어 렌더한다.
- * 신호 수집 코루틴이 따로 없어 신호 갱신 빈도와 무관하게 CPU가 일정하다.
+ * 전용 오디오 스레드가 블록(1024프레임)마다 차량 신호의 최신값(StateFlow.value)을 읽어
+ * 주행 분석(DriveState) → 곡 구조(SongPlanner) → 편성·합성(Renderer) → 기록(TripRecorder)을 한 번에 돈다.
  *
- * 상태(state)는 마디 경계에서만 갱신된다(약 0.35Hz) → UI가 자주 다시 그릴 일이 없다.
+ * 곡은 기어 P 이후 엔딩 4마디로 끝나며, 끝나면 [onSongFinished]로 TripResult를 넘긴다.
+ * 상태(state)는 마디 경계에서만 갱신된다(약 0.35Hz).
  */
 class SoundEngine(context: Context) {
 
     private val assets = context.applicationContext.assets
     private val _state = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = _state.asStateFlow()
+
+    /** 곡이 끝났을 때(완결 또는 중단) 오디오 스레드에서 호출. 주행한 적이 없는 곡은 넘기지 않는다. */
+    @Volatile var onSongFinished: ((TripResult) -> Unit)? = null
 
     @Volatile private var signals: VehicleSignals? = null
     @Volatile private var stopRequested = false
@@ -48,24 +57,22 @@ class SoundEngine(context: Context) {
     fun start(signals: VehicleSignals) {
         this.signals = signals
         if (thread?.isAlive == true && !stopRequested) return
-        thread?.join(500) // 페이드아웃 중인 이전 스레드 정리
+        thread?.join(500)
         stopRequested = false
         thread = Thread(::runLoop, "SYNE-audio").also { it.start() }
     }
 
-    /** 짧게 페이드아웃한 뒤 오디오 스레드가 스스로 종료한다. 호출 스레드를 막지 않는다. */
+    /** 짧게 페이드아웃한 뒤 오디오 스레드가 스스로 종료한다(중단 곡으로 저장). 호출 스레드를 막지 않는다. */
     @Synchronized
     fun stop() {
         stopRequested = true
     }
 
-    /** 내비 안내 등 일시적 포커스 손실(덕킹 허용) */
     fun setDucked(value: Boolean) {
         ducked = value
         _state.update { it.copy(ducked = value) }
     }
 
-    /** 통화 등 일시적 포커스 손실(덕킹 불가) — 시간은 계속 흐르고 소리만 끈다 */
     fun setMuted(value: Boolean) {
         muted = value
         _state.update { it.copy(muted = value) }
@@ -82,48 +89,71 @@ class SoundEngine(context: Context) {
             return
         }
 
-        val renderer = Renderer(sr, DrumKit.load(assets, sr)) { info ->
-            _state.update {
-                it.copy(
-                    bar = info.bar,
-                    chord = info.chord,
-                    layers = info.layers,
-                    sweeping = info.sweeping,
-                    removedByLimit = info.removedByLimit,
+        val recorder = TripRecorder(sr)
+        val startedAt = System.currentTimeMillis()
+        val source = signals?.source?.value?.name ?: "NONE"
+        val renderer = Renderer(sr, DrumKit.load(assets, sr), object : RendererSink {
+            override fun onBar(info: BarInfo) {
+                _state.update {
+                    it.copy(
+                        bar = info.bar, chord = info.chord, layers = info.layers, section = info.section,
+                        navBased = info.navBased, sweeping = info.sweeping, removedByLimit = info.removedByLimit,
+                        smoothness = info.smoothness, hardBrakes = info.hardBrakes, settling = info.settling,
+                    )
+                }
+            }
+
+            override fun onSecond(sample: SecondSample, layersMask: Int, section: Section) {
+                recorder.addSample(
+                    SampleRow(sample.t, sample.speedKmh, sample.steeringDeg, sample.smoothness, layersMask, section),
                 )
             }
-        }
+
+            override fun onLeadNote(tSec: Float, midi: Int, durSec: Float) {
+                recorder.addNote(NoteRow(tSec, midi, durSec))
+            }
+        })
         val out = FloatArray(block * 2)
         val dt = block.toFloat() / sr
-        SyneLog.i("SoundEngine start: ${sr}Hz, block=$block, ${MusicTheory.BPM}BPM, step=${"%.1f".format(MusicTheory.samplesPerStep(sr))} samples")
-        _state.update { it.copy(playing = true, sampleRate = sr) }
+        SyneLog.i("SoundEngine start: ${sr}Hz, block=$block, ${MusicTheory.BPM}BPM, source=$source")
+        _state.value = EngineState(playing = true, sampleRate = sr, ducked = ducked, muted = muted)
 
         try {
             track.play()
+            val wallStart = System.nanoTime()
+            lastControlNs = 0L
+            var renderedFrames = 0L
+            var throttles = 0
             while (true) {
-                signals?.let { s ->
-                    renderer.updateControls(
-                        speedKmh = s.speedKmh.value,
-                        steeringDeg = s.steeringDeg.value,
-                        brakePressed = s.brakePressed.value,
-                        turnSignal = s.turnSignal.value,
-                        gear = s.gear.value,
-                        speedLimitKmh = s.speedLimitKmh.value,
-                        dtSec = dt,
-                    )
-                }
-                renderer.masterTarget = when {
-                    stopRequested || muted -> 0f
-                    ducked -> DUCK_GAIN
-                    else -> 1f
-                }
-                renderer.render(out, block)
+                renderBlock(renderer, recorder, out, block, dt)
+                renderedFrames += block
                 val written = track.write(out, 0, out.size, AudioTrack.WRITE_BLOCKING)
                 if (written < 0) {
                     SyneLog.e("AudioTrack write error $written")
                     break
                 }
+                if (renderer.ended) break
                 if (stopRequested && renderer.masterGain < 1e-3f) break
+
+                // 벽시계 보정: 곡 시간은 주행 시간과 맞아야 한다. (에뮬레이터 오디오 HAL이 10초씩 멈추거나
+                // 반대로 실시간보다 빨리 소비하는 현상 실측 — 2026-11-02 'write blocked for 9918 msecs')
+                val ahead = renderedFrames.toDouble() / sr - (System.nanoTime() - wallStart) / 1e9
+                if (ahead > CLOCK_TOLERANCE_SEC) {
+                    if (throttles++ % 60 == 0) {
+                        SyneLog.w("오디오 출력이 실시간보다 빠름(HAL) → 벽시계에 맞춰 조절 중 (누적 ${throttles}회)")
+                    }
+                    Thread.sleep(((ahead - CLOCK_TARGET_LEAD_SEC) * 1000).toLong())
+                } else if (ahead < -CLOCK_TOLERANCE_SEC) {
+                    // 멈춰 있던 만큼 소리 없이 곡을 진행시켜 주행과 다시 맞춘다
+                    var skipped = 0
+                    while (renderedFrames.toDouble() / sr - (System.nanoTime() - wallStart) / 1e9 < 0 && !renderer.ended) {
+                        renderBlock(renderer, recorder, out, block, dt)
+                        renderedFrames += block
+                        skipped++
+                    }
+                    SyneLog.w("audio output stalled ${"%.2f".format(-ahead)}s → fast-forward $skipped blocks")
+                    if (renderer.ended) break
+                }
             }
         } catch (t: Throwable) {
             SyneLog.e("audio loop crashed", t)
@@ -131,13 +161,65 @@ class SoundEngine(context: Context) {
             runCatching { track.stop() }
             track.release()
             _state.value = EngineState(ducked = ducked, muted = muted)
-            SyneLog.i("SoundEngine stopped")
+            SyneLog.i("SoundEngine stopped (${if (renderer.ended) "엔딩 완결" else "중단"}, ${if (renderer.ended) renderer.bar else renderer.bar + 1}마디)")
         }
+
+        if (renderer.planner.hasDriven) {
+            val result = TripResult(
+                startedAtMs = startedAt,
+                endedAtMs = System.currentTimeMillis(),
+                source = source,
+                songSec = (renderer.clock.toDouble() / sr).toFloat(),
+                bars = if (renderer.ended) renderer.bar else renderer.bar + 1,
+                completed = renderer.ended,
+                samples = recorder.samples,
+                notes = recorder.notes,
+                avgSmoothness = renderer.drive.averageSmoothness,
+                hardBrakes = renderer.drive.hardBrakeCount,
+                maxSpeedKmh = renderer.drive.maxSpeedKmh,
+                highlightPcm = recorder.highlight(),
+                sampleRate = sr,
+            )
+            onSongFinished?.invoke(result)
+        } else {
+            SyneLog.i("주행 없이 끝난 곡 — 기록하지 않음")
+        }
+    }
+
+    private var lastControlNs = 0L
+
+    /**
+     * 주행 분석(가감속·급제동·부드러움)은 '실제 시간' 기준이어야 한다. 오디오 블록 길이로 dt를 잡으면
+     * HAL 보정(쉬었다 몰아서 렌더) 때 Δv/Δt가 튀어 가짜 급제동이 난다(실측). 그래서 벽시계 dt를 쓴다.
+     */
+    private fun renderBlock(renderer: Renderer, recorder: TripRecorder, out: FloatArray, block: Int, blockSec: Float) {
+        val now = System.nanoTime()
+        val dt = if (lastControlNs == 0L) blockSec else ((now - lastControlNs) / 1e9).toFloat().coerceIn(0f, 1f)
+        lastControlNs = now
+        signals?.let { s ->
+            renderer.updateControls(
+                speedKmh = s.speedKmh.value,
+                steeringDeg = s.steeringDeg.value,
+                brakePressed = s.brakePressed.value,
+                turnSignal = s.turnSignal.value,
+                gear = s.gear.value,
+                speedLimitKmh = s.speedLimitKmh.value,
+                remainSec = s.remainSec.value,
+                dtSec = dt,
+            )
+        }
+        renderer.masterTarget = when {
+            stopRequested || muted -> 0f
+            ducked -> DUCK_GAIN
+            else -> 1f
+        }
+        renderer.render(out, block)
+        recorder.capture(out, block)
     }
 
     private fun buildTrack(sr: Int, block: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT)
-        val bytes = maxOf(minBuf, block * 2 * 4 * 3) // 3블록 ≈ 64ms
+        val bytes = maxOf(minBuf, block * 2 * 4 * 3)
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -159,5 +241,7 @@ class SoundEngine(context: Context) {
 
     private companion object {
         const val DUCK_GAIN = 0.22f
+        const val CLOCK_TOLERANCE_SEC = 0.5
+        const val CLOCK_TARGET_LEAD_SEC = 0.1
     }
 }

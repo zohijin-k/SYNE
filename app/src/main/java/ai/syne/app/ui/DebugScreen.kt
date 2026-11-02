@@ -119,13 +119,35 @@ fun DebugScreen(vm: DebugViewModel) {
                 text = if (engine.playing) fmt("마디 %4d", engine.bar + 1) else "마디    —",
                 style = Mono, color = Fg, fontSize = 26.sp, modifier = Modifier.width(190.dp),
             )
-            Text(engine.chord.ifEmpty { "—" }, style = Mono, color = Dim, fontSize = 22.sp, modifier = Modifier.width(110.dp))
+            Text(engine.chord.ifEmpty { "—" }, style = Mono, color = Dim, fontSize = 22.sp, modifier = Modifier.width(100.dp))
+            Text(
+                text = engine.section?.let { it.label + if (engine.navBased) " · 내비" else " · 시간" } ?: "—",
+                color = Accent, fontSize = 22.sp, modifier = Modifier.width(220.dp),
+            )
+            Text("부드러움", color = Dim, fontSize = 16.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (engine.playing) fmt("%3d", engine.smoothness) else "  —",
+                style = Mono, color = Fg, fontSize = 26.sp, modifier = Modifier.width(70.dp),
+            )
+            Spacer(Modifier.width(16.dp))
+            Text("급제동", color = Dim, fontSize = 16.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (engine.playing) fmt("%2d", engine.hardBrakes) else " —",
+                style = Mono, color = if (engine.hardBrakes > 0) Warn else Fg, fontSize = 26.sp,
+                modifier = Modifier.width(50.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Layer.entries.forEach { layer ->
                 LayerChip(layer.name, active = engine.playing && layer in engine.layers)
                 Spacer(Modifier.width(10.dp))
             }
             Spacer(Modifier.width(14.dp))
             Flag("SWEEP", engine.sweeping, Warn)
+            Flag("SETTLE", engine.settling, Accent)
             Flag("LIMIT −${engine.removedByLimit}", engine.removedByLimit > 0, Warn)
             Flag("DUCK", engine.ducked, Accent)
             Flag("MUTE", engine.muted, Dim)

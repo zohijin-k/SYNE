@@ -15,36 +15,73 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * 음악 재생을 소유하는 포그라운드 서비스(mediaPlayback). 화면이 가려져도 음악이 이어진다.
  *
- * 오디오 포커스:
- * - 내비 안내(LOSS_TRANSIENT_CAN_DUCK) → 엔진이 직접 덕킹(setWillPauseWhenDucked로 시스템 자동 덕킹 대신 콜백을 받음)
- * - 통화 등(LOSS_TRANSIENT) → 뮤트(시퀀서 시간은 계속)
- * - 다른 미디어 앱(LOSS) → 정지
+ * 내비 안내 덕킹 (2026-11-02 Pleos 에뮬레이터 실측):
+ * - setWillPauseWhenDucked(true)면 AAOS는 안내 시 LOSS_TRANSIENT(-2)를 보내 음악이 '뮤트'됨 → false 사용
+ * - false면 미디어와 안내가 동시 재생(concurrent)되고 앱엔 콜백이 없으며, 이 이미지는 HAL 덕킹도 꺼져 있음
+ * - 덕킹 이벤트 수신 권한(RECEIVE_CAR_AUDIO_DUCKING_EVENTS)은 signature|privileged라 서드파티 불가
+ * → 그래서 AudioPlaybackCallback으로 '안내 음성 재생 중'(USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)을 직접 감지해 엔진이 덕킹한다.
+ *   실차에서 LOSS_TRANSIENT_CAN_DUCK가 오면 그것도 덕킹으로 처리.
+ * - 통화 등(LOSS_TRANSIENT) → 뮤트(시퀀서 시간은 계속), 다른 미디어 앱(LOSS) → 정지
  */
 class PlaybackService : Service() {
 
     private lateinit var audioManager: AudioManager
     private var focusRequest: AudioFocusRequest? = null
     private var playing = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var focusDuck = false
+    private var guidanceDuck = false
+
+    private fun applyDuck() = syneApp.engine.setDucked(focusDuck || guidanceDuck)
+
+    /** 다른 앱의 재생 중인 플레이어 목록에서 내비 안내 음성을 찾는다(권한 불필요). */
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            val guidance = configs.any {
+                val u = it.audioAttributes.usage
+                u == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE || u == AudioAttributes.USAGE_ASSISTANT
+            }
+            if (guidance != guidanceDuck) {
+                guidanceDuck = guidance
+                SyneLog.d("guidance playback ${if (guidance) "started → duck" else "ended → unduck"}")
+                applyDuck()
+            }
+        }
+    }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         val engine = syneApp.engine
         SyneLog.d("audio focus change=$change")
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
-                engine.setDucked(false)
+                focusDuck = false
+                applyDuck()
                 engine.setMuted(false)
                 if (!playing) startEngine()
             }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> engine.setDucked(true)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                focusDuck = true
+                applyDuck()
+            }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> engine.setMuted(true)
             AudioManager.AUDIOFOCUS_LOSS -> stopPlayback()
         }
@@ -83,7 +120,7 @@ class PlaybackService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
-            .setWillPauseWhenDucked(true) // 덕킹 콜백을 직접 받아 엔진에서 처리
+            .setWillPauseWhenDucked(false) // true면 AAOS가 안내 시 LOSS_TRANSIENT(뮤트)를 보냄
             .setAcceptsDelayedFocusGain(true)
             .setOnAudioFocusChangeListener(focusListener)
             .build()
@@ -101,11 +138,23 @@ class PlaybackService : Service() {
 
     private fun startEngine() {
         playing = true
-        syneApp.engine.start(syneApp.signals)
+        audioManager.registerAudioPlaybackCallback(playbackCallback, null)
+        val engine = syneApp.engine
+        engine.start(syneApp.signals)
+        // 엔딩까지 끝나 엔진이 스스로 멈추면 서비스도 정리(저장은 SyneApp이 맡음)
+        scope.launch {
+            engine.state.map { it.playing }.filter { it }.first()
+            engine.state.map { it.playing }.drop(1).filter { !it }.first()
+            if (playing) {
+                SyneLog.i("곡 종료 → 재생 서비스 정리")
+                stopPlayback()
+            }
+        }
     }
 
     private fun stopPlayback() {
         playing = false
+        runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
         syneApp.engine.stop()
         focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -113,6 +162,8 @@ class PlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        scope.cancel()
+        runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
         if (playing) {
             syneApp.engine.stop()
             focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }

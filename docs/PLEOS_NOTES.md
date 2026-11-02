@@ -23,9 +23,19 @@
 - PUT /vehicle/gear?gear=Park|Reverse|Neutral|Drive  (VENDOR_GEAR_SELECTION에 쓰지만 AAOS GEAR_SELECTION에도 반영됨)
 - PUT /vehicle/turn-signal?mode=Off|BlinkLeft|BlinkRight|FlashLeft|FlashRight
 - GET /vehicle/state (전체 상태), GET /vehicle/catalog (기능·엔드포인트 목록)
-- 방향지시등을 켜면 시스템이 측방 카메라 팝업을 화면 왼쪽 위에 띄움 → 시연 화면 배치 시 고려
+- 방향지시등을 켜면 시스템이 측방 카메라 팝업을 앱 영역 왼쪽 위(폭 ~45% × 높이 ~35%)에 띄움 → 주행 화면 왼쪽 상단에 중요 정보 금지 (SPEC P0-8)
 - 조향 부호: console +25(오른쪽) → Vehicle SDK -25. SDK는 왼쪽이 양수 → RealSignals에서 반전
 - NaviHelper getDestinationInfo: 경로 없을 때 remainTime=0으로 응답 → 0은 '경로 없음'으로 처리
+- 단위 확인: RouteStartInfo.duration=1560 ↔ 내비 화면 '26분' → remainTime/duration은 **초**, distance=14000 ↔ '14km' → **m**
+
+## 오디오 (2026-11-02 실측)
+- 내비 앱(ai.umos.maps.android.navigation.app): 에뮬레이터에선 차가 경로를 따라 움직이지 않아 음성 안내가 나오지 않음(포커스 요청도 없음)
+- 미디어 포커스를 setWillPauseWhenDucked(true)로 잡으면, 안내용(NAVIGATION_GUIDANCE, MAY_DUCK) 요청 시 AAOS가 LOSS_TRANSIENT(-2) → 뮤트됨
+- false면 동시 재생(콜백 없음), 이 이미지는 HAL 덕킹도 꺼져 있음("Use hal ducking signals false") → 앱이 스스로 덕킹해야 함
+- RECEIVE_CAR_AUDIO_DUCKING_EVENTS 는 signature|privileged → 서드파티 불가
+- 해결: AudioManager.AudioPlaybackCallback으로 USAGE_ASSISTANCE_NAVIGATION_GUIDANCE 플레이어 활성 감지 → 엔진 덕킹 (debug 빌드의 NavPromptSimReceiver로 검증)
+- 에뮬레이터 오디오 HAL(audio_hw_generic_caremu)이 간헐적으로 10초 멈춤('write blocked for 9918 msecs') 또는 실시간보다 빨리 소비함
+  → SoundEngine은 벽시계로 곡 시간을 보정, 주행 분석 dt도 벽시계 기준(블록 길이 기준이면 가짜 급제동 발생)
 
 ## SDK 사용 패턴 (Vehicle 2.3.2)
 ```kotlin
