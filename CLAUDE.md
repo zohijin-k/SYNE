@@ -41,3 +41,4 @@ SDK 호출은 반드시 인터페이스 뒤에 두고, 초기화 실패 시 Repl
 - 에뮬레이터 연결 시 adb logcat 태그 "SYNE"로 로그 확인.
 - 확인되지 않은 SDK 시그니처는 추측하지 말고, Gradle 캐시의 AAR(classes.jar)을 javap로 확인한다.
 - 커밋 메시지는 한국어 한 줄 요약.
+- git push는 사용자가 직접 한다. Claude는 커밋까지만 하고 push(강제 push 포함)·원격 브랜치 변경은 하지 않는다.
