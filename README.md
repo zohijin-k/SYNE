@@ -140,5 +140,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - P1: 멜로디 노트 로그 → 서버(MusicGen-melody)로 장르별 1분 완성곡, 경로 스케치 기반 AI 커버(정차 후에만 호출, 정규화된 경로 형태만 전송)
 - 장르 팩 추가(City Pop · Ambient), 내비 회전 안내 기반 곡 전환
 
-## 라이선스
-아직 정하지 않았습니다.
+## License
+
+Copyright (c) 2026 조이진. All Rights Reserved.
+
+이 저장소의 코드·문서·`design/` 시안·앱이 생성한 커버 이미지를 포함한 모든 자료는 **열람 목적으로만** 공개되며, 서면 허락 없이 복제·수정·배포·상업적 이용을 금지합니다. GitHub 약관에 따른 열람과 fork는 예외입니다. 서드파티 라이브러리·SDK·폰트 등은 각자의 라이선스를 따릅니다.
+
+All materials in this repository — code, docs, the `design/` mockups, and app-generated cover images — are published **for viewing only**. Copying, modification, distribution, or commercial use without prior written permission is prohibited. Viewing and forking as permitted by the GitHub Terms of Service are excepted. Third-party libraries, SDKs, and fonts remain under their own licenses.
+
+전문 / Full text: [LICENSE](LICENSE)
