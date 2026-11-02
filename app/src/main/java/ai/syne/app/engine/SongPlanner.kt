@@ -85,6 +85,6 @@ class SongPlanner {
     fun maxLayers(): Int = when (section) {
         Section.INTRO -> 3
         Section.FINALE -> 4
-        else -> 5
+        else -> 6
     }
 }

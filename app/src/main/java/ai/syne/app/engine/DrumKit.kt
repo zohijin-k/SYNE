@@ -33,6 +33,11 @@ internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: Flo
             )
         }
 
+        /** 에셋 없이 합성 드럼만으로 만든 킷(테스트·오프라인 렌더용) */
+        fun synth(sampleRate: Int) = DrumKit(
+            synthKick(sampleRate), synthSnare(sampleRate), synthHat(sampleRate, 0.05f), synthHat(sampleRate, 0.28f),
+        )
+
         private fun synthKick(sr: Int): FloatArray {
             val n = (0.45f * sr).toInt()
             var phase = 0.0

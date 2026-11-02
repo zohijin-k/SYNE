@@ -24,8 +24,12 @@ data class EngineState(
     val layers: List<Layer> = emptyList(),
     val section: Section? = null,
     val navBased: Boolean = false,
-    val sweeping: Boolean = false,
-    val removedByLimit: Int = 0,
+    /** 급제동 테이프 스톱 중 */
+    val tapeStop: Boolean = false,
+    /** 신호 정차(패드+잔향) 중 */
+    val stopHold: Boolean = false,
+    /** 제한속도 초과(먹먹함) 중 */
+    val overLimit: Boolean = false,
     val smoothness: Int = 100,
     val hardBrakes: Int = 0,
     val settling: Boolean = false,
@@ -112,9 +116,15 @@ class SoundEngine(context: Context) {
                 _state.update {
                     it.copy(
                         bar = info.bar, chord = info.chord, layers = info.layers, section = info.section,
-                        navBased = info.navBased, sweeping = info.sweeping, removedByLimit = info.removedByLimit,
-                        smoothness = info.smoothness, hardBrakes = info.hardBrakes, settling = info.settling, melodyTone = info.melodyTone,
+                        navBased = info.navBased, smoothness = info.smoothness, hardBrakes = info.hardBrakes,
+                        melodyTone = info.melodyTone,
                     )
+                }
+            }
+
+            override fun onFx(fx: FxState) {
+                _state.update {
+                    it.copy(tapeStop = fx.tapeStop, stopHold = fx.stopHold, overLimit = fx.overLimit, settling = fx.settling)
                 }
             }
 
@@ -157,7 +167,7 @@ class SoundEngine(context: Context) {
                     SyneLog.e("AudioTrack write error $written")
                     break
                 }
-                if (renderer.ended) break
+                if (renderer.finished) break // 엔딩 + 리버브 꼬리 3초까지
                 if (stopRequested && renderer.masterGain < 1e-3f) break
 
                 // 벽시계 보정: 곡 시간은 주행 시간과 맞아야 한다. (에뮬레이터 오디오 HAL이 10초씩 멈추거나
@@ -171,13 +181,13 @@ class SoundEngine(context: Context) {
                 } else if (ahead < -CLOCK_TOLERANCE_SEC) {
                     // 멈춰 있던 만큼 소리 없이 곡을 진행시켜 주행과 다시 맞춘다
                     var skipped = 0
-                    while (renderedFrames.toDouble() / sr - (System.nanoTime() - wallStart) / 1e9 < 0 && !renderer.ended) {
+                    while (renderedFrames.toDouble() / sr - (System.nanoTime() - wallStart) / 1e9 < 0 && !renderer.finished) {
                         renderBlock(renderer, recorder, out, block, dt)
                         renderedFrames += block
                         skipped++
                     }
                     SyneLog.w("audio output stalled ${"%.2f".format(-ahead)}s → fast-forward $skipped blocks")
-                    if (renderer.ended) break
+                    if (renderer.finished) break
                 }
             }
         } catch (t: Throwable) {

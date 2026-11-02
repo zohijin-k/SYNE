@@ -161,9 +161,10 @@ fun DebugScreen(vm: DebugViewModel, onClose: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
             }
             Spacer(Modifier.width(14.dp))
-            Flag("SWEEP", engine.sweeping, Warn)
+            Flag("TAPE", engine.tapeStop, Warn)
+            Flag("STOP", engine.stopHold, Accent)
             Flag("SETTLE", engine.settling, Accent)
-            Flag("LIMIT −${engine.removedByLimit}", engine.removedByLimit > 0, Warn)
+            Flag("LIMIT", engine.overLimit, Warn)
             Flag("DUCK", engine.ducked, Accent)
             Flag("MUTE", engine.muted, Dim)
         }

@@ -295,3 +295,191 @@ internal class SampleVoice {
         }
     }
 }
+
+// =====================================================================
+// 운전 반응을 '귀로' 들리게 하는 마스터 효과들 (오디오 스레드 전용, 할당 없음)
+// =====================================================================
+
+/** 빠른 정수 난수(xorshift) — 크랙클·히스용 */
+internal class FastRandom(seed: Int) {
+    private var s = if (seed == 0) 0x9E3779B9.toInt() else seed
+    /** -1..1 */
+    fun next(): Float {
+        s = s xor (s shl 13); s = s xor (s ushr 17); s = s xor (s shl 5)
+        return (s and 0xFFFFFF) / 8388608f - 1f
+    }
+    /** 0..1 */
+    fun unit(): Float = (next() + 1f) * 0.5f
+}
+
+/** Freeverb 계열 콤 필터(댐핑 포함) */
+internal class Comb(size: Int) {
+    private val buf = FloatArray(size)
+    private var idx = 0
+    private var store = 0f
+    fun process(x: Float, feedback: Float, damp: Float): Float {
+        val out = buf[idx]
+        store = out * (1f - damp) + store * damp
+        buf[idx] = x + store * feedback
+        if (++idx == buf.size) idx = 0
+        return out
+    }
+}
+
+internal class Allpass(size: Int) {
+    private val buf = FloatArray(size)
+    private var idx = 0
+    fun process(x: Float): Float {
+        val b = buf[idx]
+        buf[idx] = x + b * 0.5f
+        if (++idx == buf.size) idx = 0
+        return b - x
+    }
+}
+
+/**
+ * 스테레오 리버브(Freeverb 축소판: 채널당 콤 4 + 올패스 2). 꼬리 약 3초(RT60).
+ * process는 입력(send) 버퍼를 받아 wet를 out에 '더한다'.
+ */
+internal class StereoReverb(sr: Int) {
+    private val scale = sr / 44_100f
+    private val sizes = intArrayOf(1116, 1188, 1277, 1356)
+    private val combL = Array(4) { Comb((sizes[it] * scale).toInt()) }
+    private val combR = Array(4) { Comb(((sizes[it] + 23) * scale).toInt()) }
+    private val apL = arrayOf(Allpass((556 * scale).toInt()), Allpass((441 * scale).toInt()))
+    private val apR = arrayOf(Allpass(((556 + 23) * scale).toInt()), Allpass(((441 + 23) * scale).toInt()))
+    var feedback = 0.935f
+    var damp = 0.35f
+
+    fun process(inL: FloatArray, inR: FloatArray, outL: FloatArray, outR: FloatArray, n: Int, wet: Float) {
+        for (i in 0 until n) {
+            val x = (inL[i] + inR[i]) * 0.035f
+            var l = 0f
+            var r = 0f
+            for (c in combL) l += c.process(x, feedback, damp)
+            for (c in combR) r += c.process(x, feedback, damp)
+            for (a in apL) l = a.process(l)
+            for (a in apR) r = a.process(r)
+            outL[i] += l * wet
+            outR[i] += r * wet
+        }
+    }
+}
+
+/**
+ * 테이프 데크: 마스터 믹스를 링버퍼에 쓰고 '읽기 헤드'로 다시 읽는다.
+ * - 평소: 읽기 지연을 천천히 흔들어 피치를 ±0.3% 출렁이게(테이프 워블)
+ * - 급제동: 읽기 속도를 0.6초 동안 1 → 0으로 떨어뜨려 피치가 내려가며 멈춤(테이프 스톱) → 무음
+ * - resume(): 실시간 위치로 돌아와 짧게 페이드인
+ */
+internal class TapeDeck(private val sr: Int) {
+    private val size = 1 shl 16
+    private val mask = size - 1
+    private val bufL = FloatArray(size)
+    private val bufR = FloatArray(size)
+    private var w = 0L
+
+    // 워블: 0.55Hz ±38샘플(≈ ±0.3% @48k) + 0.13Hz 느린 흔들림
+    private val baseDelay = 96.0
+    private val depth1 = 0.003 * sr / (2 * Math.PI * 0.55)
+    private val depth2 = 0.0008 * sr / (2 * Math.PI * 0.13)
+    private var ph1 = 0.0
+    private var ph2 = 0.25
+    private val inc1 = 0.55 / sr
+    private val inc2 = 0.13 / sr
+
+    /** 0 평소, 1 멈추는 중, 2 무음 */
+    var mode = 0
+        private set
+    private var readPos = 0.0
+    private var stopT = 0
+    private val stopLen = (0.6 * sr).toInt()
+    var silentSamples = 0
+        private set
+    private var fadeIn = 1f
+    private val fadeStep = 1f / (0.012f * sr)
+
+    private fun delayNow(): Double =
+        baseDelay + depth1 * Math.sin(2 * Math.PI * ph1) + depth2 * Math.sin(2 * Math.PI * ph2)
+
+    fun startStop() {
+        if (mode != 0) return
+        readPos = (w - 1).toDouble() - delayNow()
+        stopT = 0
+        mode = 1
+    }
+
+    fun resume() {
+        mode = 0
+        fadeIn = 0f
+        silentSamples = 0
+    }
+
+    private fun read(buf: FloatArray, pos: Double): Float {
+        val i = Math.floor(pos).toLong()
+        val f = (pos - i).toFloat()
+        val a = buf[(i and mask.toLong()).toInt()]
+        val b = buf[((i + 1) and mask.toLong()).toInt()]
+        return a + (b - a) * f
+    }
+
+    fun process(l: FloatArray, r: FloatArray, n: Int) {
+        for (k in 0 until n) {
+            val wi = (w and mask.toLong()).toInt()
+            bufL[wi] = l[k]
+            bufR[wi] = r[k]
+            w++
+            ph1 += inc1; if (ph1 >= 1.0) ph1 -= 1.0
+            ph2 += inc2; if (ph2 >= 1.0) ph2 -= 1.0
+            when (mode) {
+                0 -> {
+                    val pos = (w - 1).toDouble() - delayNow()
+                    if (fadeIn < 1f) fadeIn = (fadeIn + fadeStep).coerceAtMost(1f)
+                    l[k] = read(bufL, pos) * fadeIn
+                    r[k] = read(bufR, pos) * fadeIn
+                }
+                1 -> {
+                    val p = stopT.toFloat() / stopLen
+                    val rate = Math.pow((1.0 - p), 1.6)
+                    readPos += rate
+                    val g = 1f - p * p * p
+                    l[k] = read(bufL, readPos) * g
+                    r[k] = read(bufR, readPos) * g
+                    if (++stopT >= stopLen) {
+                        mode = 2
+                        silentSamples = 0
+                    }
+                }
+                else -> {
+                    l[k] = 0f
+                    r[k] = 0f
+                    silentSamples++
+                }
+            }
+        }
+    }
+}
+
+/** LP 레코드 질감: 드문 크랙클(틱) + 아주 작은 히스. 마스터에 더한다. */
+internal class Crackle(private val sr: Int, seed: Int) {
+    private val rnd = FastRandom(seed)
+    private val clickProb = 7f / sr // 초당 약 7개
+    private var clickL = 0f
+    private var clickR = 0f
+    private var hissL = 0f
+    private var hissR = 0f
+    var level = 1f
+
+    fun add(l: FloatArray, r: FloatArray, n: Int) {
+        for (k in 0 until n) {
+            if (rnd.unit() < clickProb) clickL = rnd.next() * 0.03f
+            if (rnd.unit() < clickProb) clickR = rnd.next() * 0.03f
+            clickL *= 0.55f
+            clickR *= 0.55f
+            hissL += 0.08f * (rnd.next() - hissL)
+            hissR += 0.08f * (rnd.next() - hissR)
+            l[k] += (clickL + hissL * 0.004f) * level
+            r[k] += (clickR + hissR * 0.004f) * level
+        }
+    }
+}
