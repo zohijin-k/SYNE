@@ -13,6 +13,19 @@
          PUT http://127.0.0.1:8088/vehicle/gear?gear=Drive
      1초마다 POST /browser/session?client=<id> 하트비트 필요
 5. 내비 지도 렌더링 시 에뮬레이터가 죽으면 GPU 모드를 host로.
+6. 올바른 이미지 확인법: `adb shell getprop ro.build.fingerprint` 가 `Pleos/crp_avd_arm64/...release_connect_v2.1.0` 이고
+   `pm list packages | grep pleos` 에 ai.pleos.playground.service.vehicle / .navi 가 보여야 함.
+   (AVD 이름만 Pleos이고 이미지가 sdk_gcar_arm64(API 35)이면 Google 기본 이미지 — Pleos SDK 전부 SecurityException)
+
+## Virtual Console HTTP (2026-11-02 실측)
+- 세션 하트비트(POST /browser/session?client=<id>)를 먼저 시작해야 함. 세션 없이 PUT /vehicle/gear 는 503. 세션 timeout 3초.
+- PUT /vehicle/controls?speed=<kph>&brake=<0~100>&steering=<-470~500>
+- PUT /vehicle/gear?gear=Park|Reverse|Neutral|Drive  (VENDOR_GEAR_SELECTION에 쓰지만 AAOS GEAR_SELECTION에도 반영됨)
+- PUT /vehicle/turn-signal?mode=Off|BlinkLeft|BlinkRight|FlashLeft|FlashRight
+- GET /vehicle/state (전체 상태), GET /vehicle/catalog (기능·엔드포인트 목록)
+- 방향지시등을 켜면 시스템이 측방 카메라 팝업을 화면 왼쪽 위에 띄움 → 시연 화면 배치 시 고려
+- 조향 부호: console +25(오른쪽) → Vehicle SDK -25. SDK는 왼쪽이 양수 → RealSignals에서 반전
+- NaviHelper getDestinationInfo: 경로 없을 때 remainTime=0으로 응답 → 0은 '경로 없음'으로 처리
 
 ## SDK 사용 패턴 (Vehicle 2.3.2)
 ```kotlin
@@ -32,8 +45,13 @@ vehicle.getBrake().registerBrakePedalStatus(object : BrakePedalStatusListener {
 - import: ai.pleos.playground.vehicle.Vehicle, ai.pleos.playground.vehicle.listener.*
 - 속도는 SDK가 아니라 AAOS CarPropertyManager VehiclePropertyIds.PERF_VEHICLE_SPEED (m/s)
 - 기어: AAOS GEAR_SELECTION (P 전환 = 주행 종료 판단)
-- 권한(매니페스트): pleos.car.permission.CAR_DRIVE(조향·브레이크), CAR_SPEED, READ_CAR_STEERING,
-  NAVI_ROUTE, NAVI_ROUTE_SEARCH, android.car.permission.CAR_SPEED
+- 권한(매니페스트) — 2026-11-02 SDK 어노테이션(@RequiresCustomPermission)·에뮬레이터로 확인:
+  - pleos.car.permission.CAR_DRIVE (normal): 조향·브레이크
+  - pleos.car.permission.CAR_LIGHTS (normal): 방향지시등 ← 누락 시 checkTurnSignalStateCapabilities SecurityException
+  - pleos.car.permission.NAVI_ROUTE, NAVI_ROUTE_SEARCH (normal)
+  - android.car.permission.CAR_SPEED (런타임 요청 필요), CAR_POWERTRAIN (normal, 기어)
+  - pleos.car.permission.CAR_SPEED 는 존재하지 않음 / android.car.permission.READ_CAR_STEERING 은 signature|privileged라 서드파티 불가
+  - 조향 범위(에뮬레이터 capability): -470 ~ +500 deg
 - 알려진 버그: Vehicle 2.3.2 좌석 착석값이 반전되어 들어옴(SYNE은 미사용)
 
 ## NaviHelper 3.0.5

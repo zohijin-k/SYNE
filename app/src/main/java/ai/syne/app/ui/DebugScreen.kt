@@ -1,5 +1,6 @@
 package ai.syne.app.ui
 
+import ai.syne.app.engine.Layer
 import ai.syne.app.signals.Channel
 import ai.syne.app.signals.ChannelState
 import ai.syne.app.signals.Gear
@@ -7,21 +8,23 @@ import ai.syne.app.signals.SignalHub
 import ai.syne.app.signals.SignalSource
 import ai.syne.app.signals.TurnSignal
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -37,27 +40,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 
 /**
- * 신호 디버그 화면.
- * 원칙 1(주행 중 화면 요소가 움직이지 않음)에 맞춰 고정 크기 칸 안에서 숫자만 바뀐다.
- * 신호원 전환은 기어 P에서만 가능.
+ * 신호·엔진 디버그 화면.
+ * 원칙 1: 고정 크기 칸 안에서 글자만 바뀐다(레이아웃 이동 없음). 갱신 빈도는 ViewModel이 P 10Hz / 주행 1Hz로 제한.
+ * 신호원 전환·재생 토글은 기어 P에서만.
  */
 @Composable
 fun DebugScreen(vm: DebugViewModel) {
-    val s = vm.signals
-    val source by s.source.collectAsStateWithLifecycle()
-    val mode by s.mode.collectAsStateWithLifecycle()
-    val speed by s.speedKmh.collectAsStateWithLifecycle()
-    val steering by s.steeringDeg.collectAsStateWithLifecycle()
-    val brake by s.brakePressed.collectAsStateWithLifecycle()
-    val turn by s.turnSignal.collectAsStateWithLifecycle()
-    val gear by s.gear.collectAsStateWithLifecycle()
-    val remain by s.remainSec.collectAsStateWithLifecycle()
-    val limit by s.speedLimitKmh.collectAsStateWithLifecycle()
-    val channels by s.channels.collectAsStateWithLifecycle()
-    val replayPos by s.replayPositionSec.collectAsStateWithLifecycle()
-
-    val parked = gear == Gear.PARK || source == SignalSource.NONE
-    val overLimit = limit?.let { speed > it } == true
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val overLimit = ui.limitKmh?.let { ui.speedKmh > it } == true
+    val engine = ui.engine
 
     Column(
         Modifier
@@ -66,57 +57,78 @@ fun DebugScreen(vm: DebugViewModel) {
             .padding(32.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("SYNE · signals", color = Fg, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Text("SYNE · debug", color = Fg, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(24.dp))
             Text(
-                text = when (source) {
+                text = when (ui.source) {
                     SignalSource.REAL -> "REAL"
-                    SignalSource.REPLAY -> "REPLAY " + (replayPos?.let { fmt("%5.1fs", it) } ?: "")
+                    SignalSource.REPLAY -> "REPLAY " + (ui.replayPosSec?.let { fmt("%5.1fs", it) } ?: "")
                     SignalSource.NONE -> "—"
                 },
                 style = Mono,
-                color = if (source == SignalSource.REAL) Live else Accent,
+                color = if (ui.source == SignalSource.REAL) Live else Accent,
                 fontSize = 22.sp,
                 modifier = Modifier.width(220.dp),
             )
+            Text("${ui.refreshHz}Hz", style = Mono, color = Dim, fontSize = 16.sp, modifier = Modifier.width(60.dp))
             Spacer(Modifier.weight(1f))
             SignalHub.Mode.entries.forEach { m ->
                 FilterChip(
-                    selected = mode == m,
+                    selected = ui.mode == m,
                     onClick = { vm.setMode(m) },
-                    enabled = parked,
+                    enabled = ui.parked,
                     label = { Text(m.name, fontSize = 18.sp) },
                     modifier = Modifier.padding(start = 12.dp),
                 )
             }
         }
-        if (!parked) {
-            Text("신호원 전환은 기어 P에서만", color = Dim, fontSize = 14.sp, modifier = Modifier.height(20.dp))
-        } else {
-            Spacer(Modifier.height(20.dp))
+        Box(Modifier.height(24.dp)) {
+            if (!ui.parked) Text("조작은 기어 P에서만", color = Dim, fontSize = 14.sp)
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Tile("속도", fmt("%5.1f", speed), "km/h", Modifier.weight(1f), if (overLimit) Warn else Fg)
-            Tile("조향", fmt("%+6.1f", steering), "deg", Modifier.weight(1f))
-            Tile("기어", gear.label(), "", Modifier.weight(1f), if (gear == Gear.PARK) Accent else Fg)
+            Tile("속도", fmt("%5.1f", ui.speedKmh), "km/h", Modifier.weight(1f), if (overLimit) Warn else Fg)
+            Tile("조향", fmt("%+6.1f", ui.steeringDeg), "deg", Modifier.weight(1f))
+            Tile("기어", ui.gear.label(), "", Modifier.weight(1f), if (ui.gear == Gear.PARK) Accent else Fg)
         }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Tile("브레이크", if (brake) "ON" else "off", "", Modifier.weight(1f), if (brake) Warn else Dim)
-            Tile("방향지시등", turn.label(), "", Modifier.weight(1f), if (turn != TurnSignal.OFF) Accent else Dim)
-            Tile("남은 시간", remain?.let { fmt("%d:%02d", it / 60, it % 60) } ?: "—", "", Modifier.weight(1f))
-            Tile("제한속도", limit?.toString() ?: "—", "km/h", Modifier.weight(1f), if (overLimit) Warn else Fg)
+            Tile("브레이크", if (ui.brake) "ON" else "off", "", Modifier.weight(1f), if (ui.brake) Warn else Dim)
+            Tile("방향지시등", ui.turn.label(), "", Modifier.weight(1f), if (ui.turn != TurnSignal.OFF) Accent else Dim)
+            Tile("남은 시간", ui.remainSec?.let { fmt("%d:%02d", it / 60, it % 60) } ?: "—", "", Modifier.weight(1f))
+            Tile("제한속도", ui.limitKmh?.toString() ?: "—", "km/h", Modifier.weight(1f), if (overLimit) Warn else Fg)
         }
 
         Spacer(Modifier.height(24.dp))
         Text("채널", color = Dim, fontSize = 16.sp)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Channel.entries.forEach { ch ->
-                ChannelBadge(ch, channels[ch], Modifier.weight(1f))
+            Channel.entries.forEach { ch -> ChannelBadge(ch, ui.channels[ch], Modifier.weight(1f)) }
+        }
+
+        Spacer(Modifier.height(24.dp))
+        Text("사운드 엔진", color = Dim, fontSize = 16.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = vm::togglePlayback, enabled = ui.parked, modifier = Modifier.width(140.dp)) {
+                Text(if (engine.playing) "정지" else "재생", fontSize = 18.sp)
             }
+            Spacer(Modifier.width(24.dp))
+            Text(
+                text = if (engine.playing) fmt("마디 %4d", engine.bar + 1) else "마디    —",
+                style = Mono, color = Fg, fontSize = 26.sp, modifier = Modifier.width(190.dp),
+            )
+            Text(engine.chord.ifEmpty { "—" }, style = Mono, color = Dim, fontSize = 22.sp, modifier = Modifier.width(110.dp))
+            Layer.entries.forEach { layer ->
+                LayerChip(layer.name, active = engine.playing && layer in engine.layers)
+                Spacer(Modifier.width(10.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Flag("SWEEP", engine.sweeping, Warn)
+            Flag("LIMIT −${engine.removedByLimit}", engine.removedByLimit > 0, Warn)
+            Flag("DUCK", engine.ducked, Accent)
+            Flag("MUTE", engine.muted, Dim)
         }
     }
 }
@@ -128,7 +140,7 @@ private fun Tile(title: String, value: String, unit: String, modifier: Modifier,
             .clip(RoundedCornerShape(16.dp))
             .background(Card)
             .padding(horizontal = 24.dp, vertical = 16.dp)
-            .height(112.dp),
+            .height(104.dp),
     ) {
         Text(title, color = Dim, fontSize = 16.sp)
         Spacer(Modifier.weight(1f))
@@ -140,6 +152,32 @@ private fun Tile(title: String, value: String, unit: String, modifier: Modifier,
             }
         }
     }
+}
+
+@Composable
+private fun LayerChip(name: String, active: Boolean) {
+    Box(
+        Modifier
+            .width(96.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) Live.copy(alpha = 0.18f) else Card)
+            .border(1.dp, if (active) Live else Card, RoundedCornerShape(10.dp))
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(name, color = if (active) Live else Dim, fontSize = 15.sp, style = Mono)
+    }
+}
+
+@Composable
+private fun Flag(text: String, on: Boolean, color: Color) {
+    Text(
+        text,
+        color = if (on) color else Card,
+        fontSize = 15.sp,
+        style = Mono,
+        modifier = Modifier.width(110.dp),
+    )
 }
 
 @Composable
@@ -194,5 +232,5 @@ private val Warn = Color(0xFFFF7A6B)
 
 @Composable
 fun SyneTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(), content = content)
+    MaterialTheme(colorScheme = darkColorScheme(), content = content)
 }

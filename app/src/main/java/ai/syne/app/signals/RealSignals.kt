@@ -20,6 +20,7 @@ import android.car.VehiclePropertyIds
 import android.car.hardware.CarPropertyValue
 import android.car.hardware.property.CarPropertyManager
 import android.content.Context
+import android.content.pm.PackageManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -130,12 +131,13 @@ class RealSignals(
     private val naviListener = object : NaviHelperEventListener {
         override fun onRouteStarted(info: RouteStartInfo) {
             SyneLog.d("navi routeStarted duration=${info.duration} distance=${info.distance}")
-            _remain.value = info.duration
+            _remain.value = info.duration.takeIf { it > 0 }
             startDestinationPolling()
         }
 
         override fun onDestinationInfo(info: DestinationInfo) {
-            _remain.value = info.remainTime
+            // 경로가 없을 때도 remainTime=0으로 응답한다(Pleos 에뮬레이터 확인) → 0 이하는 '경로 없음'
+            _remain.value = info.remainTime.takeIf { it > 0 }
         }
 
         override fun onNavigationStatus(status: NavigationStatus) {
@@ -300,12 +302,26 @@ class RealSignals(
         }
         car = c
         propertyManager = pm
-        registerProperty(pm, Channel.SPEED, VehiclePropertyIds.PERF_VEHICLE_SPEED, SPEED_RATE_HZ)
-        registerProperty(pm, Channel.GEAR, VehiclePropertyIds.GEAR_SELECTION, CarPropertyManager.SENSOR_RATE_ONCHANGE)
+        registerProperty(pm, Channel.SPEED, VehiclePropertyIds.PERF_VEHICLE_SPEED, SPEED_RATE_HZ, Car.PERMISSION_SPEED)
+        registerProperty(
+            pm, Channel.GEAR, VehiclePropertyIds.GEAR_SELECTION, CarPropertyManager.SENSOR_RATE_ONCHANGE, Car.PERMISSION_POWERTRAIN,
+        )
     }
 
     @Suppress("DEPRECATION") // subscribePropertyEvents는 API 35+; Pleos 에뮬레이터는 API 34
-    private fun registerProperty(pm: CarPropertyManager, channel: Channel, propertyId: Int, rateHz: Float) {
+    private fun registerProperty(
+        pm: CarPropertyManager,
+        channel: Channel,
+        propertyId: Int,
+        rateHz: Float,
+        permission: String,
+    ) {
+        // 권한이 없으면 getCarPropertyConfig가 null을 돌려줘 '미지원'처럼 보이므로 먼저 구분한다.
+        if (appContext.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            SyneLog.w("$channel failed: permission denied ($permission)")
+            setChannel(channel, ChannelState.FAILED)
+            return
+        }
         try {
             val config = pm.getCarPropertyConfig(propertyId)
             if (config == null) {
@@ -392,10 +408,11 @@ class RealSignals(
 
     private companion object {
         /**
-         * SDK 조향 부호 → SYNE 규약(양수 = 오른쪽). Virtual Console로 확인 전까지 그대로 통과.
-         * TODO: 에뮬레이터에서 steering=+25 입력 시 부호 확인 후 필요하면 -1f.
+         * SDK 조향 부호 → SYNE 규약(양수 = 오른쪽).
+         * 2026-11-02 Pleos 에뮬레이터 v2.1.0에서 확인: Virtual Console steering=+25(G29·AAOS PERF_STEERING_ANGLE 규약상 오른쪽)
+         * → SDK onSteeringWheelAngleUpdated = -25. 즉 SDK는 왼쪽이 양수이므로 뒤집는다.
          */
-        const val STEERING_SIGN = 1f
+        const val STEERING_SIGN = -1f
         const val SPEED_RATE_HZ = 10f
         const val CAPABILITY_RETRIES = 3
         const val CAPABILITY_RETRY_DELAY_MS = 1_500L

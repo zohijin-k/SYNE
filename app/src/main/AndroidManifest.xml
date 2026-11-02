@@ -14,18 +14,24 @@
     <!-- AAOS CarPropertyManager: 속도(PERF_VEHICLE_SPEED) · 기어(GEAR_SELECTION) -->
     <uses-permission android:name="android.car.permission.CAR_SPEED" />
     <uses-permission android:name="android.car.permission.CAR_POWERTRAIN" />
-    <uses-permission android:name="android.car.permission.READ_CAR_STEERING" />
 
-    <!-- Pleos Vehicle SDK: 조향 · 브레이크 · 방향지시등 -->
+    <!-- Pleos Vehicle SDK (@RequiresCustomPermission 확인): 조향·브레이크 = CAR_DRIVE, 방향지시등 = CAR_LIGHTS -->
     <uses-permission android:name="pleos.car.permission.CAR_DRIVE" />
+    <uses-permission android:name="pleos.car.permission.CAR_LIGHTS" />
     <!-- Pleos NaviHelper: 경로 · 남은 시간 · 제한속도 -->
     <uses-permission android:name="pleos.car.permission.NAVI_ROUTE" />
     <uses-permission android:name="pleos.car.permission.NAVI_ROUTE_SEARCH" />
+
+    <!-- 포그라운드 재생 서비스 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- 생성형 AI 서버 호출(정차 P 이후에만) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
+        android:name=".SyneApp"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -49,5 +55,10 @@
                 android:name="distractionOptimized"
                 android:value="true" />
         </activity>
+
+        <service
+            android:name=".service.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>
