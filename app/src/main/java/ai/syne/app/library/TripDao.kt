@@ -18,6 +18,8 @@ interface TripDao {
     @Update suspend fun updatePlace(place: PlaceEntity)
     @Insert suspend fun insertAlbum(album: AlbumEntity): Long
 
+    @Query("UPDATE trips SET highlightPath = :path WHERE id = :id") suspend fun updateHighlight(id: Long, path: String)
+
     // ---- 코스 분류 ----
     @Query("SELECT * FROM places") suspend fun places(): List<PlaceEntity>
     @Query("SELECT * FROM places WHERE id = :id") suspend fun place(id: Long): PlaceEntity?

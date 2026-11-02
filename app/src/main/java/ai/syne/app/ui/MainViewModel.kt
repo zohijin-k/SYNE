@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -163,10 +164,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _highlightOf.value = null
     }
 
+    /** 지금 곡의 구간(홈에서 '엔딩 연주 중' 안내용) */
+    val songSection: StateFlow<Section?> = syne.engine.state.map { if (it.playing) it.section else null }
+        .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3_000), null)
+
     init {
         // 주행이 시작되면 하이라이트 재생은 멈춘다
         viewModelScope.launch {
             driving.collect { if (it) stopHighlight() }
+        }
+        // 도착(엔딩 완결) → 방금 만든 트랙 상세로 바로 이동. 뒤로 가면 그 앨범 → 홈.
+        viewModelScope.launch {
+            syne.arrivals.collect { tripId ->
+                val albumId = trips.track(tripId).first()?.albumId
+                stack.value = buildList {
+                    add(Route.Home)
+                    if (albumId != null) add(Route.Album(albumId))
+                    add(Route.Track(tripId))
+                }
+            }
         }
         SyneLog.d("MainViewModel ready")
     }

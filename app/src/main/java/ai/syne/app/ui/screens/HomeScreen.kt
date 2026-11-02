@@ -39,6 +39,7 @@ fun HomeScreen(vm: MainViewModel) {
     val playing by vm.playing.collectAsStateWithLifecycle()
     val count by vm.playlistCount.collectAsStateWithLifecycle()
     val demoCourse by vm.demoCourse.collectAsStateWithLifecycle()
+    val section by vm.songSection.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize().background(Syne.Bg).padding(horizontal = 64.dp, vertical = 48.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -86,7 +87,11 @@ fun HomeScreen(vm: MainViewModel) {
             }
             Spacer(Modifier.width(28.dp))
             Text(
-                if (playing) "곡이 흐르고 있어요. 기어를 D로 바꾸면 주행이 곡이 됩니다." else "준비하면 패드가 깔리고, D로 출발하면 곡이 시작돼요.",
+                when {
+                    section == ai.syne.app.engine.Section.ENDING -> "도착했어요. 엔딩을 연주하는 중… 곧 트랙이 완성돼요."
+                    playing -> "곡이 흐르고 있어요. 기어를 D로 바꾸면 주행이 곡이 됩니다."
+                    else -> "준비하면 패드가 깔리고, D로 출발하면 곡이 시작돼요."
+                },
                 style = Syne.Body.copy(color = Syne.Dim),
             )
         }

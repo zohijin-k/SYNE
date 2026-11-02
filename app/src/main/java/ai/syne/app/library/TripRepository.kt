@@ -6,8 +6,10 @@ import ai.syne.app.engine.TripResult
 import ai.syne.app.signals.GeoFix
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Process
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
@@ -15,13 +17,18 @@ import java.util.Locale
 
 class TripRepository(private val context: Context, private val db: SyneDatabase) {
 
+    private companion object {
+        const val REVEAL_GRACE_MS = 1_500L
+    }
+
     private val dao get() = db.trips()
 
     /**
-     * 한 곡 결과 저장: 코스 분류(앨범·Vol.n) → 커버 PNG → 하이라이트 AAC → DB.
+     * 한 곡 결과 저장: 커버 PNG → DB(코스 분류·앨범·Vol.n) → [onInserted] → 하이라이트 AAC → DB 갱신.
+     * 도착하자마자 트랙 화면을 열 수 있게, 오래 걸리는 AAC 인코딩(에뮬레이터 약 12초)은 DB 저장 뒤에 한다.
      * 저장 후 DB에서 다시 읽어 요약을 로그로 남긴다(좌표는 로그에도 남기지 않는다).
      */
-    suspend fun save(result: TripResult): Long = withContext(Dispatchers.IO) {
+    suspend fun save(result: TripResult, onInserted: (tripId: Long) -> Unit = {}): Long = withContext(Dispatchers.IO) {
         val stamp = result.startedAtMs
 
         val coverRel = "covers/trip_$stamp.png"
@@ -33,11 +40,6 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
             }
             bmp.recycle()
         }.onFailure { SyneLog.e("cover render failed", it) }.isSuccess
-
-        val hlRel = "highlights/trip_$stamp.m4a"
-        val hlOk = runCatching {
-            AacEncoder.encode(result.highlightPcm, result.sampleRate, channels = 2, out = File(context.filesDir, hlRel))
-        }.onFailure { SyneLog.e("highlight AAC encode failed", it) }.isSuccess
 
         val id = db.withTransaction {
             val course = assignAlbum(result)
@@ -54,7 +56,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                     avgSmoothness = result.avgSmoothness,
                     hardBrakes = result.hardBrakes,
                     maxSpeedKmh = result.maxSpeedKmh,
-                    highlightPath = if (hlOk) hlRel else null,
+                    highlightPath = null, // 아래에서 인코딩 후 채운다
                     albumId = course.albumId,
                     volume = course.volume,
                     routeDistanceM = course.routeDistanceM,
@@ -76,6 +78,22 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
             )
             tripId
         }
+        onInserted(id)
+
+        // 도착 화면(커버·제목)이 먼저 그려지도록 잠깐 양보한 뒤, 낮은 우선순위로 인코딩
+        delay(REVEAL_GRACE_MS)
+        val hlRel = "highlights/trip_$stamp.m4a"
+        runCatching {
+            val prev = Process.getThreadPriority(Process.myTid())
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            try {
+                AacEncoder.encode(result.highlightPcm, result.sampleRate, channels = 2, out = File(context.filesDir, hlRel))
+            } finally {
+                Process.setThreadPriority(prev)
+            }
+            dao.updateHighlight(id, hlRel)
+        }.onFailure { SyneLog.e("highlight AAC encode failed", it) }
+
         logSummary(id)
         id
     }

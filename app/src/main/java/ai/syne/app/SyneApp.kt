@@ -8,7 +8,10 @@ import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -34,10 +37,24 @@ class SyneApp : Application() {
         prefs.edit().putString("genre", g.id).apply()
     }
 
+    private val _arrivals = MutableSharedFlow<Long>(extraBufferCapacity = 1)
+
+    /** 엔딩까지 완결된 곡이 DB에 들어간 순간의 trip id. 화면이 이걸 받아 새 트랙 상세로 이동한다. */
+    val arrivals: SharedFlow<Long> = _arrivals.asSharedFlow()
+
     val engine: SoundEngine by lazy {
         SoundEngine(this).also { e ->
             // 곡이 끝나면(완결·중단 모두) 서비스 수명과 무관하게 저장
-            e.onSongFinished = { result -> appScope.launch { trips.save(result) } }
+            e.onSongFinished = { result ->
+                appScope.launch {
+                    trips.save(result) { tripId ->
+                        if (result.completed) {
+                            SyneLog.i("도착 → 새 트랙 #$tripId 열기")
+                            _arrivals.tryEmit(tripId)
+                        }
+                    }
+                }
+            }
         }
     }
 }
