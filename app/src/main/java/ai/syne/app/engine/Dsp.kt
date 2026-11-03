@@ -536,3 +536,108 @@ internal class LinRamp(var value: Float) {
         return value
     }
 }
+
+/**
+ * 비트크러셔(힙합 과속 '깨짐'): 다운샘플(샘플 앤 홀드) + 6bit 양자화. [amount] 0 = 원음, 1 = 완전히 깨진 소리.
+ */
+internal class Crusher(sampleRate: Int, targetRate: Int = 7_000, bits: Int = 6) {
+    private val hold = (sampleRate / targetRate).coerceAtLeast(1)
+    private val levels = (1 shl (bits - 1)).toFloat()
+    private var count = 0
+    private var hl = 0f
+    private var hr = 0f
+
+    fun process(l: FloatArray, r: FloatArray, n: Int, amount: Float) {
+        if (amount <= 0f) return
+        for (k in 0 until n) {
+            if (count == 0) {
+                hl = Math.round(l[k] * levels) / levels
+                hr = Math.round(r[k] * levels) / levels
+            }
+            count = (count + 1) % hold
+            l[k] += (hl - l[k]) * amount
+            r[k] += (hr - r[k]) * amount
+        }
+    }
+}
+
+/**
+ * 808 모노 보이스(글라이드): 위상이 끊기지 않는 사인 + 포화.
+ *  - 새 음(slide=false): 1옥타브 위에서 목표 음으로 떨어지는 '붐'(약 40ms) + 3ms 어택
+ *  - 슬라이드(slide=true, 앞 음이 아직 울릴 때): 현재 음높이에서 목표로 미끄러진다(로그 주파수, 약 70ms)
+ * 길게 울리고(시상수 [decaySec]) 다음 음이 오면 같은 보이스가 이어받아 겹침·클릭이 없다.
+ */
+internal class Bass808Voice(private val sr: Int, private val decaySec: Float = 0.55f) {
+    var active = false
+        private set
+    private val pan = Pan().also { it.set(0f) }
+    private var phase = 0.0
+    private var logHz = 0f
+    private var logTarget = 0f
+    private var glideK = 0f
+    private var drop = 0f
+    private val dropK = (1.0 - Math.exp(-1.0 / (0.012 * sr))).toFloat()
+    private var env = 0f
+    private var peak = 0f
+    private var atkFrom = 0f
+    private var atk = 1f
+    private val atkInc = 1f / (0.003f * sr)
+    private val decayMul = Math.exp(-1.0 / (decaySec * sr)).toFloat()
+    private var delay = 0
+    private var pendingHz = 0f
+    private var pendingVel = 0f
+    private var pendingSlide = false
+    private var hasPending = false
+
+    fun trigger(midi: Int, velocity: Float, delaySamples: Int, slide: Boolean) {
+        pendingHz = MusicTheory.midiToHz(midi.toFloat())
+        pendingVel = velocity
+        pendingSlide = slide
+        delay = delaySamples
+        hasPending = true
+        active = true
+    }
+
+    private fun start() {
+        hasPending = false
+        val target = kotlin.math.ln(pendingHz)
+        atkFrom = env // 앞 음이 울리고 있으면 그 크기에서 3ms 동안 이어 붙인다(클릭 없음)
+        atk = 0f
+        if (pendingSlide && env > 0.06f) {
+            logTarget = target
+            glideK = (1.0 - Math.exp(-1.0 / (0.07 * sr))).toFloat()
+            peak = maxOf(env, pendingVel * 0.85f)
+        } else {
+            logHz = target
+            logTarget = target
+            glideK = 0f
+            drop = 1f // +1옥타브에서 떨어지는 '붐'
+            peak = pendingVel
+        }
+    }
+
+    fun render(outL: FloatArray, outR: FloatArray, off: Int, len: Int) {
+        if (!active) return
+        for (i in off until off + len) {
+            if (hasPending) {
+                if (delay > 0) delay-- else start()
+            }
+            if (atk < 1f) {
+                atk = (atk + atkInc).coerceAtMost(1f)
+                env = atkFrom + (peak - atkFrom) * atk
+            } else {
+                env *= decayMul
+            }
+            if (glideK > 0f) logHz += (logTarget - logHz) * glideK
+            drop -= drop * dropK
+            val hz = Math.exp(logHz.toDouble()) * (1.0 + drop)
+            phase += hz / sr
+            if (phase >= 1.0) phase -= 1.0
+            // 서브 강조: 포화는 약하게(기음이 주인공), 배음은 작은 스피커에서 들리게 할 만큼만
+            val v = softClip(kotlin.math.sin(2 * Math.PI * phase).toFloat() * env * 1.35f) * 0.9f
+            outL[i] += v * pan.l
+            outR[i] += v * pan.r
+        }
+        if (env < 1e-4f && !hasPending) active = false
+    }
+}

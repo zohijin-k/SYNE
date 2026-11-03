@@ -222,16 +222,29 @@ class OfflineRenderTest {
         assertTrue("again=$again stopped=$stopped", again > stopped + 10)
     }
 
-    @Test fun `힙합 - 과속은 먹먹해지고 제한속도 아래로 오면 맑아진다`() {
-        val x = render("hiphop_over_limit", 34f, vinyl = 0f, pack = GenrePack.HIPHOP, drive = cruiseThen(18f) { t ->
+    @Test fun `힙합 - 과속은 즉시 깨지고(비트크러시) 제한속도 아래로 오면 돌아온다`() {
+        val x = render("hiphop_over_limit", 34f, pack = GenrePack.HIPHOP, drive = cruiseThen(18f) { t ->
             if (t < 8f) Frame(62f, false, limit = 50) else Frame(45f, false, limit = 50)
         })
         val clear = brightDb(x, 15f, 17.5f)
-        val muffled = brightDb(x, 19.2f, 25.5f)
+        val crushed = brightDb(x, 19.2f, 25.5f)
         val reopened = brightDb(x, 30f, 33.5f)
-        println("hiphop over limit: >700Hz clear=%.1f muffled=%.1f reopened=%.1f dB".format(clear, muffled, reopened))
-        assertTrue("clear=$clear muffled=$muffled", muffled < clear - 10)
-        assertTrue("reopened=$reopened muffled=$muffled", reopened > muffled + 6)
+        println("hiphop over limit: >700Hz clear=%.1f crushed=%.1f reopened=%.1f dB".format(clear, crushed, reopened))
+        assertTrue("clear=$clear crushed=$crushed", crushed < clear - 6) // 즉시, 뚜렷하게 바뀐다
+        assertTrue("reopened=$reopened crushed=$crushed", reopened > crushed + 6) // 제한속도 아래로 오면 돌아온다
+    }
+
+    @Test fun `크러셔 - 6bit 양자화와 다운샘플(샘플 앤 홀드)`() {
+        val n = 4_800
+        val l = FloatArray(n) { (0.8 * Math.sin(2 * Math.PI * 440 * it / sr)).toFloat() }
+        val r = l.copyOf()
+        Crusher(sr).process(l, r, n, 1f)
+        val levels = l.map { Math.round(it * 32) }.toSet()
+        val held = (1 until n).count { l[it] == l[it - 1] }.toFloat() / n
+        println("crusher: distinct levels=%d, held ratio=%.2f".format(levels.size, held))
+        assertTrue("6bit → 최대 65단계: ${levels.size}", levels.size <= 65)
+        assertTrue("값이 모두 1/32 격자 위", l.all { abs(it * 32 - Math.round(it * 32)) < 1e-4 })
+        assertTrue("48k → 7k 다운샘플이면 대부분의 샘플이 직전 값과 같다: $held", held > 0.8f)
     }
 
     @Test fun `데모 코스 A를 힙합으로 - 끝까지 완결되고 Lo-fi보다 저역이 묵직하다`() {
@@ -249,6 +262,10 @@ class OfflineRenderTest {
         val peak = hip.maxOf { abs(it) }
         println("demo A cruise: LF hiphop=%.1f lofi=%.1f dB · RMS hiphop=%.1f lofi=%.1f dB · peak %.3f".format(lfHip, lfLofi, rmsHip, rmsLofi, peak))
         assertTrue("lfHip=$lfHip lfLofi=$lfLofi", lfHip > lfLofi + 2)
+        // 텍스처 체인 없음(하이컷·워블·크랙클 off) + 밝은 믹스: 700Hz 위 비중이 Lo-fi보다 크다
+        val brHip = brightDb(hip, 40f, 70f); val brLofi = brightDb(lofi, 40f, 70f)
+        println("demo A cruise: >700Hz share hiphop=%.1f lofi=%.1f dB".format(brHip, brLofi))
+        assertTrue("brHip=$brHip brLofi=$brLofi", brHip > brLofi + 2)
         assertTrue("rmsHip=$rmsHip rmsLofi=$rmsLofi", abs(rmsHip - rmsLofi) < 6)
         assertTrue("peak=$peak", peak <= 1f)
     }

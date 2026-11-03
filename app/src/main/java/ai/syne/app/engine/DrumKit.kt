@@ -15,7 +15,14 @@ import kotlin.random.Random
  * 없으면 합성한 샘플을 쓴다. 엔진 시작 시 1회 준비하고 렌더 루프에서는 읽기만 한다.
  * 힙합(붐뱁)은 assets/drums/hiphop/ 를 먼저 보고, 없으면 묵직한 킥·크랙 있는 스네어를 합성한다.
  */
-internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: FloatArray, val openHat: FloatArray) {
+internal class DrumKit(
+    val kick: FloatArray,
+    val snare: FloatArray,
+    val hat: FloatArray,
+    val openHat: FloatArray,
+    /** 스네어에 겹치는 클랩(힙합). 비어 있으면 겹치지 않는다 */
+    val clap: FloatArray = FloatArray(0),
+) {
 
     /** 리버스 심벌(라이저) — 테이프 스톱 뒤 재시작 직전 1박. 길이는 엔진이 박 길이로 만든다. */
     fun reverseCymbal(sampleRate: Int, seconds: Float): FloatArray = synthReverseCymbal(sampleRate, seconds)
@@ -36,32 +43,39 @@ internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: Flo
                 snare = pick("snare") { base.snare },
                 hat = pick("hat") { base.hat },
                 openHat = pick("openhat") { base.openHat },
+                clap = if (base.clap.isEmpty()) base.clap else pick("clap") { base.clap },
             )
         }
 
         /** 에셋 없이 합성 드럼만으로 만든 킷(테스트·오프라인 렌더용) */
         fun synth(sampleRate: Int, pack: GenrePack = GenrePack.LOFI) = when (pack) {
             GenrePack.LOFI -> DrumKit(synthKick(sampleRate), synthSnare(sampleRate), synthHat(sampleRate, 0.05f), synthHat(sampleRate, 0.28f))
-            GenrePack.HIPHOP -> DrumKit(synthBoomBapKick(sampleRate), synthBoomBapSnare(sampleRate), synthHat(sampleRate, 0.045f), synthHat(sampleRate, 0.32f))
+            GenrePack.HIPHOP -> DrumKit(
+                synthBoomBapKick(sampleRate), synthBoomBapSnare(sampleRate), synthHat(sampleRate, 0.04f), synthHat(sampleRate, 0.32f),
+                clap = synthClap(sampleRate),
+            )
         }
 
-        /**
-         * 808 베이스 한 음: 사인 + 시작 순간의 피치 드롭(+1옥타브 → 목표, 약 40ms) + 긴 지수 감쇠 + 부드러운 포화.
-         * 감쇠는 [lengthSec] 안에서 끝나도록(다음 음과 겹침 최소화) 맞춘다.
-         */
-        fun synth808(sr: Int, midi: Int, lengthSec: Float = 0.9f): FloatArray {
-            val n = (lengthSec * sr).toInt()
-            val f0 = MusicTheory.midiToHz(midi.toFloat())
-            var phase = 0.0
-            val decay = 4.2f / lengthSec
+        /** 클랩: 10ms 간격의 노이즈 버스트 3번 + 짧은 꼬리(밴드패스 느낌) */
+        private fun synthClap(sr: Int): FloatArray {
+            val n = (0.28f * sr).toInt()
+            val rnd = Random(31)
+            var hp = 0f
+            var prev = 0f
+            var lp = 0f
+            val gap = 0.011f
             return FloatArray(n) { i ->
                 val t = i.toFloat() / sr
-                val f = f0 * (1f + 1f * exp(-t * 55f))
-                phase += f / sr
-                val atk = (i / (0.003f * sr)).coerceAtMost(1f)
-                val rel = ((n - i) / (0.02f * sr)).coerceAtMost(1f) // 끝 20ms 페이드(클릭 방지)
-                val x = sin(2 * PI * phase).toFloat() * exp(-t * decay) * atk * rel
-                softClip(x * 1.8f) * 0.85f
+                val noise = rnd.nextFloat() * 2f - 1f
+                hp = 0.82f * (hp + noise - prev)
+                prev = noise
+                lp += 0.55f * (hp - lp)
+                val burst = (0 until 3).sumOf { k ->
+                    val tk = t - k * gap
+                    if (tk >= 0f && tk < gap) Math.exp(-tk * 180.0) else 0.0
+                }.toFloat()
+                val tail = if (t >= 2 * gap) exp(-(t - 2 * gap) * 16f) else 0f
+                lp * (burst * 0.9f + tail * 0.75f)
             }
         }
 
