@@ -347,8 +347,15 @@ fun HairLine(modifier: Modifier = Modifier) {
 //  커버(앨범 아트) — 차량·모바일이 같은 파일을 같은 방식으로 그린다
 // =====================================================================
 
+/**
+ * 커버 디코딩 캐시 — 개수가 아니라 **바이트(KB)로** 상한을 둔다.
+ * (1024px 커버 한 장 = 4MB. 개수 48장 상한이면 주행이 쌓일수록 최대 ~190MB까지 자랐다 — 안정성 측정에서 발견)
+ */
 private object CoverCache {
-    val cache = LruCache<String, ImageBitmap>(48)
+    private const val MAX_KB = 24 * 1024
+    val cache = object : LruCache<String, ImageBitmap>(MAX_KB) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4 / 1024
+    }
     fun load(f: File, targetPx: Int): ImageBitmap? {
         val key = "${f.absolutePath}@${f.lastModified()}@$targetPx"
         cache.get(key)?.let { return it }

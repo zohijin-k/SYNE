@@ -1,8 +1,30 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+/**
+ * 릴리스 서명: 키 파일·비밀번호는 저장소 밖(커밋 금지, .gitignore 처리)에서만 읽는다 — docs/RELEASE.md
+ *  1) 루트의 keystore.properties(storeFile, storePassword, keyAlias, keyPassword) 또는
+ *  2) 환경 변수 SYNE_KEYSTORE, SYNE_KEYSTORE_PASSWORD, SYNE_KEY_ALIAS, SYNE_KEY_PASSWORD
+ * 둘 다 없으면 release는 서명되지 않은 채로 만들어진다(디버그 키로 몰래 서명하지 않는다).
+ */
+val releaseSigning: Map<String, String>? = run {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) {
+        val p = Properties().apply { f.inputStream().use { load(it) } }
+        listOf("storeFile", "storePassword", "keyAlias", "keyPassword").associateWith { p.getProperty(it).orEmpty() }
+    } else {
+        val env = mapOf(
+            "storeFile" to System.getenv("SYNE_KEYSTORE"), "storePassword" to System.getenv("SYNE_KEYSTORE_PASSWORD"),
+            "keyAlias" to System.getenv("SYNE_KEY_ALIAS"), "keyPassword" to System.getenv("SYNE_KEY_PASSWORD"),
+        )
+        if (env.values.all { !it.isNullOrBlank() }) env.mapValues { it.value!! } else null
+    }
 }
 
 android {
@@ -22,8 +44,20 @@ android {
     // AAOS CarPropertyManager (속도·기어). 런타임에는 차량 시스템이 제공.
     useLibrary("android.car")
 
+    signingConfigs {
+        if (releaseSigning != null) {
+            create("release") {
+                storeFile = rootProject.file(releaseSigning.getValue("storeFile"))
+                storePassword = releaseSigning.getValue("storePassword")
+                keyAlias = releaseSigning.getValue("keyAlias")
+                keyPassword = releaseSigning.getValue("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (releaseSigning != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -82,4 +116,18 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303") // 데모 코스(JSON) 오프라인 렌더 테스트용
+}
+
+/** 제출용 APK: ./gradlew :app:packageReleaseApk → apk/조이진_SYNE_release.apk (서명 설정이 없으면 실패) */
+tasks.register("packageReleaseApk") {
+    dependsOn("assembleRelease")
+    doLast {
+        check(releaseSigning != null) { "릴리스 서명 설정이 없습니다. docs/RELEASE.md대로 keystore.properties를 먼저 만드세요." }
+        val src = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
+        check(src.exists()) { "서명된 APK가 없습니다: $src" }
+        val dst = rootProject.file("apk/조이진_SYNE_release.apk")
+        dst.parentFile.mkdirs()
+        src.copyTo(dst, overwrite = true)
+        println("→ ${dst.path}")
+    }
 }
