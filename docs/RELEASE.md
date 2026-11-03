@@ -64,7 +64,10 @@ Pleos Connect 에뮬레이터의 운전자 사용자는 **user 10**이다.
 
 ```bash
 # 디버그 빌드가 설치돼 있으면 서명이 달라 덮어쓸 수 없다 → 먼저 지운다(데이터도 지워짐)
-adb uninstall --user 10 ai.syne.app
+# --user 없이: Android Studio로 깐 디버그 빌드는 user 0에도 남아 있어 --user 10만 지우면
+# INSTALL_FAILED_UPDATE_INCOMPATIBLE(서명 불일치)로 설치가 막힌다(2026-11-03 확인)
+adb uninstall ai.syne.app
+adb shell pm list packages -u | grep "ai.syne.app$" || echo "디버그 빌드 없음"
 adb install --user 10 "apk/조이진_SYNE_release.apk"
 adb shell am start --user 10 -n ai.syne.app/.MainActivity
 ```
@@ -80,8 +83,8 @@ adb shell pm clear --user 10 ai.syne.app          # Room DB · files/art · file
 # 다운로드/SYNE 의 .syne 파일(따옴표째로 기기 셸에 넘겨야 조건이 깨지지 않는다). 지우기 전에 query로 목록 확인 가능
 adb shell "content query --user 10 --uri content://media/external/downloads --projection _display_name --where \"_display_name LIKE 'SYNE-%'\""
 adb shell "content delete --user 10 --uri content://media/external/downloads --where \"_display_name LIKE 'SYNE-%'\""
-# 안정성 측정용 bench 빌드를 설치했었다면
-adb uninstall --user 10 ai.syne.app.bench
+# 안정성 측정용 bench 빌드를 설치했었다면(모든 사용자에서)
+adb uninstall ai.syne.app.bench
 
 # 확인: 보관함이 비어 있어야 한다("첫 주행이 끝나면 이곳에 앨범이 생겨요.")
 adb shell am start --user 10 -n ai.syne.app/.MainActivity
@@ -106,10 +109,47 @@ adb -s <휴대폰 기기 ID> shell rm -f /sdcard/Download/SYNE-*.syne
 
 ## 6. 안정성 측정 결과 (2026-11-03, Pleos Connect 에뮬레이터 v2.1.0)
 
+### 최종: 제출용 release APK, 데모 주행 20회 연속 (61분)
+
+- 빌드: `apk/조이진_SYNE_release.apk`(제출 키 서명, 디버그 불가), 앱 재시작 없이 20회. Lo-fi/Hip-hop 번갈아(힙합은 96BPM 개편 후), 코스 A/B 번갈아.
+- 도착 후 20초 대기(하이라이트 AAC 저장) → 홈 → 다음 주행. 10초마다 PSS·CPU(`top`, 코어 1개 기준 %), 주행마다 `dumpsys meminfo` 구성(Java·Native·Code…).
+
+| 항목 | 결과 |
+|---|---|
+| 주행 완료(저장·도착 화면) | **20 / 20** |
+| 크래시 · ANR · 프로세스 재시작 | **0 · 0 · 0** |
+| 오디오 루프 오류 · AudioTrack 쓰기 오류 · 언더런 | 0 · 0 · 0 |
+| 오디오 출력 정지(빨리감기 보정) | 0회(이번 측정에서는 HAL 정지가 없었다) |
+| 오디오 스레드 CPU | 평균 1.9% · 최대 3.5% |
+| 프로세스 CPU | 평균 5.7% · **중앙값 2.5%** · 상위 5% 35.5% · 최대 46%(도착 순간 커버 그리기·AAC 인코딩) |
+| PSS(주행 후 대기) | 68(시작) → 102(6회) → **102~104(7~20회, 수평)** → 112(20회 뒤 trim) |
+| PSS(주행 중 순간 최대) | 105~148MB(도착 순간 커버·하이라이트 처리 중) — 예산 400MB 안 |
+
+주행 후 메모리 구성(MB):
+
+| 시점 | Java Heap | Native Heap | Code | Private Other | TOTAL PSS |
+|---|---|---|---|---|---|
+| 시작 | 17 | 18 | 19 | 5 | 68 |
+| 1회 | 13 | 25 | 23 | 9 | 79 |
+| 3회 | 13 | 34 | 23 | 9 | 89 |
+| 5회 | 13 | 42 | 23 | 9 | 97 |
+| 6회 | 13 | 46 | 23 | 9 | 102 |
+| 10회 | 13 | 46 | 23 | 9 | 102 |
+| 15회 | 13 | 46 | 23 | 9 | 103 |
+| 20회 | 13 | 47 | 23 | 9 | 104 |
+
+**해석**
+- **메모리는 6회째부터 수평.** 오르던 것은 Native Heap뿐이고(Java Heap은 13MB 그대로), 주행마다 약 5MB = 도착·앨범 화면이 커버를 원본 크기(1024px, 4MB)로 디코딩해 캐시에 넣는 양(+ 카드용 1MB)이다.
+  커버 캐시 바이트 상한(24MB, 11-03 수정)에 닿는 6회째부터 오래된 커버가 밀려나 46~47MB에서 멈춘다. 하이라이트 PCM(5.8MB×2)·AAC 인코더·Room은 Java 힙/별도 프로세스라 누적되지 않았다(Java Heap 불변).
+- 이전 bench 측정에서 "PSS가 계속 오른다"고 본 것은 이 캐시가 차오르는 구간(10회)만 본 것이었다.
+- 크래시·ANR 없이 1시간 연속 동작. 오디오 스레드 CPU는 코어 1개 기준 평균 2% 안팎(원칙: 주행 중 5% 미만).
+
+### 이전: bench 빌드 10회 × 2 (참고)
+
 **조건**
 - 빌드: `bench` — release와 같은 구성(같은 코드·최적화, 디버그 불가)을 디버그 키로 서명, 패키지 `ai.syne.app.bench`.
   아직 제출 키가 없어 release 서명 APK를 설치할 수 없으므로 같은 구성의 bench로 측정했다(기존 앱 데이터는 건드리지 않음).
-  제출 키를 만든 뒤 release APK로 같은 측정을 한 번 더 하면 된다.
+  → 위의 release 20회 측정으로 대체.
 - 데모 주행 10회 연속(앱 재시작 없이), Lo-fi/Hip-hop 번갈아, 코스 A/B 번갈아. 도착 후 20초 대기 → 홈 → 다음 주행.
 - 10초마다 PSS(`dumpsys meminfo`), 프로세스·오디오 스레드 CPU(`top`, 코어 1개 기준 %), 로그(크래시·ANR·오디오 경고).
 - 2회 실행: ① 첫 측정(30분 40초) → 메모리 증가를 보고 커버 캐시 수정 → ② 재측정(30분 10초).
@@ -128,5 +168,5 @@ adb -s <휴대폰 기기 ID> shell rm -f /sdcard/Download/SYNE-*.syne
 **해석**
 - 크래시·ANR 없이 25분 넘게 연속 동작. 매 주행이 끝까지 완결되고 저장·도착 화면이 열렸다.
 - **오디오 끊김**: 약 3분에 한 번, 0.5~0.85초씩 에뮬레이터 오디오 출력이 멈춘다(2026-11-02에도 같은 현상 기록 — 'write blocked'). 엔진은 멈춘 만큼 소리 없이 곡을 빨리 진행해 주행과 시간을 다시 맞춘다(그래서 곡 길이·도착 엔딩은 어긋나지 않는다). 다만 그 0.5초가량은 **들리는 끊김**이다. 실제 차량 하드웨어에서 같은지는 확인하지 못했다.
-- **메모리**: 커버 디코딩 캐시가 '개수(48장)' 상한이라 1024px 커버(장당 4MB)가 쌓이면 최대 ~190MB까지 자랄 수 있었다 → 바이트 상한 24MB로 수정(Native Heap 66 → 50MB). 그래도 PSS는 10회 동안 70 → 110~135MB로 오르고, 대기·trim에도 거의 줄지 않는다(힙 보유분으로 보임). 예산(400MB) 안이지만 **10회로는 상한에 수렴하는지 증명하지 못했다** — 시연 전 초기화로 문제없고, 장시간(수십 회) 측정은 남은 과제.
+- **메모리**: 커버 디코딩 캐시가 '개수(48장)' 상한이라 1024px 커버(장당 4MB)가 쌓이면 최대 ~190MB까지 자랄 수 있었다 → 바이트 상한 24MB로 수정(Native Heap 66 → 50MB). 그래도 PSS는 10회 동안 70 → 110~135MB로 오르고, 대기·trim에도 거의 줄지 않는다(힙 보유분으로 보임). 예산(400MB) 안이지만 10회로는 수렴을 증명하지 못했다 → release 20회 측정에서 6회째부터 수평임을 확인.
 - **CPU**: 오디오 스레드는 평균 2~4%(코어 1개 기준). 프로세스 평균 6~10%에는 도착 순간의 커버 그리기·AAC 인코딩 스파이크(30~70%)가 섞여 있다(중앙값 3%). 4코어 기준으로는 평균 1.5~2.6%.
