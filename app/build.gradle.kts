@@ -17,7 +17,9 @@ val releaseSigning: Map<String, String>? = run {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) {
         val p = Properties().apply { f.inputStream().use { load(it) } }
-        listOf("storeFile", "storePassword", "keyAlias", "keyPassword").associateWith { p.getProperty(it).orEmpty() }
+        val m = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").associateWith { p.getProperty(it).orEmpty().trim() }
+        // 템플릿만 만들고 비밀번호를 아직 안 채웠으면 '설정 없음'으로 본다(packageReleaseApk가 무엇이 비었는지 알려 준다)
+        if (m.values.all { it.isNotEmpty() }) m else null
     } else {
         val env = mapOf(
             "storeFile" to System.getenv("SYNE_KEYSTORE"), "storePassword" to System.getenv("SYNE_KEYSTORE_PASSWORD"),
@@ -122,7 +124,16 @@ dependencies {
 tasks.register("packageReleaseApk") {
     dependsOn("assembleRelease")
     doLast {
-        check(releaseSigning != null) { "릴리스 서명 설정이 없습니다. docs/RELEASE.md대로 keystore.properties를 먼저 만드세요." }
+        check(releaseSigning != null) {
+            val f = rootProject.file("keystore.properties")
+            if (f.exists()) {
+                val p = Properties().apply { f.inputStream().use { load(it) } }
+                val empty = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").filter { p.getProperty(it).isNullOrBlank() }
+                "keystore.properties에 비어 있는 값이 있습니다: ${empty.joinToString()} (docs/RELEASE.md 2장)"
+            } else {
+                "릴리스 서명 설정이 없습니다. docs/RELEASE.md대로 keystore.properties를 먼저 만드세요."
+            }
+        }
         val src = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
         check(src.exists()) { "서명된 APK가 없습니다: $src" }
         val dst = rootProject.file("apk/조이진_SYNE_release.apk")
