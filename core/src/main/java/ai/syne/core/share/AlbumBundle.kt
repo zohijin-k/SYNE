@@ -19,6 +19,7 @@ import java.util.zip.ZipOutputStream
  *
  * 번들 파일(.syne) = zip: manifest.json + covers/<uid>.jpg + audio/<uid>.m4a
  * 같은 uid를 다시 가져오면 덮어쓴다(멱등) — 오프라인에서 여러 번 옮겨도 중복되지 않는다.
+ * 하위 호환: 'edit'·'timeZone'은 선택 필드라 schema 1 그대로다. 예전 번들(필드 없음)도, 예전 앱(필드 무시)도 그대로 읽는다.
  */
 data class SharedTrack(
     val uid: String,
@@ -46,6 +47,10 @@ data class SharedTrack(
     val coverFile: String?,
     val audioFile: String?,
     val audioSec: Float?,
+    /** 사용자 편집(제목·설명·메모·태그·즐겨찾기). 예전 번들에는 없다(null) */
+    val edit: UserEdit? = null,
+    /** 주행한 곳의 시간대(예: Asia/Seoul) — 모든 기기에서 '주행한 곳의 현지 시각'으로 표시하기 위해. 예전 번들은 null */
+    val timeZone: String? = null,
 )
 
 /** 주행 타임라인 한 점 — 저장된 1초 기록에서만 만든다(지어내지 않는다) */
@@ -84,6 +89,26 @@ object AlbumBundle {
         put("tags", JSONArray(t.tags))
         put("cover", t.coverFile ?: JSONObject.NULL); put("audio", t.audioFile ?: JSONObject.NULL)
         put("audioSec", t.audioSec?.toDouble() ?: JSONObject.NULL)
+        t.timeZone?.let { put("timeZone", it) }
+        t.edit?.takeIf { it.updatedAt > 0 }?.let { put("edit", editJson(it)) }
+    }
+
+    fun editJson(e: UserEdit) = JSONObject().apply {
+        put("customTitle", e.customTitle ?: JSONObject.NULL); put("description", e.description ?: JSONObject.NULL)
+        put("memo", e.memo ?: JSONObject.NULL); put("tags", JSONArray(e.tags)); put("favorite", e.favorite); put("updatedAt", e.updatedAt)
+    }
+
+    fun editFrom(j: JSONObject): UserEdit {
+        fun optStr(k: String) = if (!j.has(k) || j.isNull(k)) null else j.optString(k).ifEmpty { null }
+        val tags = j.optJSONArray("tags")
+        return UserEdit(
+            customTitle = EditRules.clean(optStr("customTitle"), EditRules.TITLE_MAX, singleLine = true),
+            description = EditRules.clean(optStr("description"), EditRules.DESCRIPTION_MAX),
+            memo = EditRules.clean(optStr("memo"), EditRules.MEMO_MAX),
+            tags = EditRules.tags(if (tags == null) emptyList() else List(tags.length()) { tags.getString(it) }),
+            favorite = j.optBoolean("favorite"),
+            updatedAt = j.optLong("updatedAt"),
+        )
     }
 
     fun fromJson(s: String): BundleManifest {
@@ -110,6 +135,8 @@ object AlbumBundle {
             tags = strs(j.optJSONArray("tags")),
             coverFile = optStr("cover"), audioFile = optStr("audio"),
             audioSec = if (j.isNull("audioSec")) null else j.optDouble("audioSec").toFloat(),
+            edit = j.optJSONObject("edit")?.let(::editFrom),
+            timeZone = if (j.has("timeZone")) j.optString("timeZone").ifEmpty { null } else null,
         )
     }
 

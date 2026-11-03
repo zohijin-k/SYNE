@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,9 +36,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -381,7 +384,7 @@ fun Cover(file: File?, modifier: Modifier = Modifier, targetPx: Int = 512, corne
  * 선택됨 = 커버에 파랑 2dp 테두리.
  */
 @Composable
-fun AlbumCard(cover: File?, title: String, meta: String, score: Int?, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun AlbumCard(cover: File?, title: String, meta: String, score: Int?, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, favorite: Boolean = false) {
     val d = Syne.dims
     val t = Syne.type
     val src = remember { MutableInteractionSource() }
@@ -393,8 +396,13 @@ fun AlbumCard(cover: File?, title: String, meta: String, score: Int?, selected: 
         }
         Spacer(Modifier.height(d.gapS))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = t.heading.copy(color = if (selected) SynePalette.Text else SynePalette.Text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (score != null) ScoreText(score, t.control)
+            Text(title, style = t.heading.copy(color = if (selected) SynePalette.Focus else SynePalette.Text), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            // 즐겨찾기: 색만이 아니라 '채운 하트'로 구분(해제된 곡에는 아무것도 그리지 않는다)
+            if (favorite) {
+                Spacer(Modifier.width(d.gapXS))
+                Icon(SyneIcon.HeartFill, SynePalette.Gold, size = d.icon * 0.8f)
+            }
+            if (score != null) { Spacer(Modifier.width(d.gapXS)); ScoreText(score, t.control) }
         }
         Text(meta, style = t.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -516,5 +524,96 @@ fun waveLevels(notes: List<Int>, bars: Int = 48): List<Float> {
         val k = x.toInt().coerceAtMost(src.size - 2); val f = x - k
         val v = ((src[k] * (1 - f) + src[k + 1] * f) - lo) / (hi - lo)
         (0.25f + 0.6f * v + 0.15f * kotlin.math.sin(i * 1.7f)).coerceIn(0.1f, 1f)
+    }
+}
+
+// =====================================================================
+//  사용자 편집 · 즐겨찾기
+// =====================================================================
+
+/** 즐겨찾기 토글: 빈 하트(해제) ↔ 채운 금빛 하트(등록). 글자를 함께 쓰면 상태가 색에만 의존하지 않는다 */
+@Composable
+fun FavoriteButton(favorite: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, label: Boolean = true, size: ButtonSize = ButtonSize.Compact) {
+    val d = Syne.dims
+    val src = remember { MutableInteractionSource() }
+    val p = pressed(src)
+    val bg by animateColorAsState(if (p) SynePalette.Surface2 else if (favorite) SynePalette.GoldTint else SynePalette.Surface, tween(180), label = "fav")
+    val shape = RoundedCornerShape(d.radiusM)
+    val h = if (size == ButtonSize.Compact) d.touch else (d.touch + d.touchL) / 2
+    Row(
+        modifier.height(h).then(if (!label) Modifier.width(h) else Modifier).clip(shape).background(bg)
+            .border(1.dp, if (favorite) SynePalette.Gold.copy(alpha = 0.6f) else SynePalette.LineStrong, shape)
+            .clickable(src, null, onClick = onClick).padding(horizontal = if (label) d.gapM else 0.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(if (favorite) SyneIcon.HeartFill else SyneIcon.Heart, if (favorite) SynePalette.Gold else SynePalette.Text, size = d.icon * 0.85f)
+        if (label) {
+            Spacer(Modifier.width(d.gapS))
+            Text(if (favorite) "즐겨찾기 해제" else "즐겨찾기", style = Syne.type.control, maxLines = 1)
+        }
+    }
+}
+
+/** 태그 칩(#태그). onRemove가 있으면 × 로 지울 수 있다(터치 영역 = touch) */
+@Composable
+fun TagChip(tag: String, onRemove: (() -> Unit)? = null) {
+    val d = Syne.dims
+    Row(
+        Modifier.height(if (onRemove != null) d.touch else d.touch * 0.7f).clip(RoundedCornerShape(d.radiusS)).background(SynePalette.PrimaryTint)
+            .padding(start = d.gapS, end = if (onRemove != null) 0.dp else d.gapS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("#$tag", style = Syne.type.label.copy(color = SynePalette.Focus), maxLines = 1)
+        if (onRemove != null) {
+            Box(Modifier.size(d.touch).clickable(onClick = onRemove), contentAlignment = Alignment.Center) { Icon(SyneIcon.Close, SynePalette.Focus, size = d.icon * 0.6f) }
+        }
+    }
+}
+
+/**
+ * 입력칸: 차콜 면 + 테두리(포커스 = 파랑 2dp) + 글자 수(넘으면 빨강). 여러 줄이면 [minLines]만큼 높이를 잡는다.
+ */
+@Composable
+fun SyneTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxChars: Int? = null,
+    enabled: Boolean = true,
+    imeAction: androidx.compose.ui.text.input.ImeAction = if (singleLine) androidx.compose.ui.text.input.ImeAction.Next else androidx.compose.ui.text.input.ImeAction.Default,
+    onDone: (() -> Unit)? = null,
+) {
+    val d = Syne.dims
+    val t = Syne.type
+    var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val over = maxChars != null && value.trim().length > maxChars
+    val line by animateColorAsState(if (over) SynePalette.Error else if (focused) SynePalette.Primary else SynePalette.Line, tween(180), label = "tf")
+    val shape = RoundedCornerShape(d.radiusS)
+    val style = (if (singleLine) t.heading else t.body).copy(color = if (enabled) SynePalette.Text else SynePalette.TextTertiary)
+    Column(modifier) {
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = if (singleLine) d.touch else d.touch * 0.6f * minLines.coerceAtLeast(2))
+                .clip(shape).background(SynePalette.Surface).border(if (focused || over) 2.dp else 1.dp, line, shape)
+                .padding(horizontal = d.gapM, vertical = d.gapS),
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+        ) {
+            if (value.isEmpty()) Text(placeholder, style = style.copy(color = SynePalette.TextTertiary), maxLines = if (singleLine) 1 else minLines)
+            androidx.compose.foundation.text.BasicTextField(
+                value = value, onValueChange = onValueChange, enabled = enabled, singleLine = singleLine, minLines = if (singleLine) 1 else minLines,
+                textStyle = style, cursorBrush = androidx.compose.ui.graphics.SolidColor(SynePalette.Primary),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = imeAction),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone?.invoke() }),
+                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            )
+        }
+        if (maxChars != null) {
+            Text(
+                "${value.trim().length} / $maxChars", style = t.meta.copy(color = if (over) SynePalette.Error else SynePalette.TextTertiary),
+                modifier = Modifier.align(Alignment.End).padding(top = d.gapXS),
+            )
+        }
     }
 }

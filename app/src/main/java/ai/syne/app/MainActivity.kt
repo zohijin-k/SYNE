@@ -90,5 +90,6 @@ private fun SyneRoot(vm: MainViewModel, debugVm: DebugViewModel) {
         is Route.Track -> TrackScreen(vm, r.id, r.fresh)
         Route.Debug -> DebugScreen(debugVm, onClose = { vm.pop() }, onArtLab = { vm.push(Route.ArtLab) })
         Route.ArtLab -> ai.syne.app.ui.screens.ArtLabScreen(onBack = { vm.pop() })
+        is Route.Edit -> ai.syne.app.ui.screens.AlbumEditScreen(vm, r.id)
     }
 }

@@ -66,13 +66,20 @@ interface TripDao {
     @Query(
         """
         SELECT t.id AS id, t.albumId AS albumId, a.name AS albumName, t.volume AS volume, t.startedAt AS startedAt,
-               t.genre AS genre, t.avgSmoothness AS smoothness, t.coverPath AS coverPath, t.songSec AS songSec
+               t.genre AS genre, t.avgSmoothness AS smoothness, t.coverPath AS coverPath, t.songSec AS songSec,
+               e.customTitle AS customTitle, COALESCE(e.favorite, 0) AS favorite
         FROM trips t JOIN albums a ON a.id = t.albumId
-        WHERE (:genre IS NULL OR t.genre = :genre)
+        LEFT JOIN track_edits e ON e.tripId = t.id
+        WHERE (:genre IS NULL OR t.genre = :genre) AND (:favOnly = 0 OR e.favorite = 1)
         ORDER BY t.startedAt DESC
         """,
     )
-    fun trackRows(genre: String?): Flow<List<TrackRow>>
+    fun trackRows(genre: String?, favOnly: Boolean): Flow<List<TrackRow>>
+
+    // ---- 사용자 편집 ----
+    @Query("SELECT * FROM track_edits WHERE tripId = :id") fun editFlow(id: Long): Flow<TrackEditEntity?>
+    @Query("SELECT * FROM track_edits WHERE tripId = :id") suspend fun edit(id: Long): TrackEditEntity?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertEdit(e: TrackEditEntity)
 
     @Query("SELECT pitch FROM trip_notes WHERE tripId = :id ORDER BY t") suspend fun notePitches(id: Long): List<Int>
     @Query("SELECT layers FROM trip_samples WHERE tripId = :id") suspend fun layerMasks(id: Long): List<Int>

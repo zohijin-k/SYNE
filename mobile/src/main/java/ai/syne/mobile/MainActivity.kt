@@ -33,6 +33,7 @@ sealed interface Screen {
     data class AlbumDetail(val uid: String) : Screen
     data class NowPlaying(val uid: String) : Screen
     data class Record(val uid: String) : Screen
+    data class Edit(val uid: String) : Screen
 }
 
 class MobileViewModel(app: Application) : AndroidViewModel(app) {
@@ -61,6 +62,21 @@ class MobileViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun track(uid: String): SharedTrack? = store.tracks.value.firstOrNull { it.uid == uid }
+
+    fun toggleFavorite(uid: String) = viewModelScope.launch { store.toggleFavorite(uid) }
+
+    /** 편집 저장 — 문제가 있으면 문구를 돌려준다(저장하지 않음) */
+    fun saveEdit(uid: String, title: String, description: String, memo: String, tags: List<String>): String? {
+        ai.syne.core.share.EditRules.problem(title, description, memo)?.let { return it }
+        viewModelScope.launch {
+            store.saveEdit(uid, title, description, memo, tags)
+            _toast.value = "앨범 정보를 저장했어요"
+        }
+        back()
+        return null
+    }
+
+    companion object { const val FAVORITES = "fav" }
 
     fun import(uri: Uri) = viewModelScope.launch {
         store.import(uri)

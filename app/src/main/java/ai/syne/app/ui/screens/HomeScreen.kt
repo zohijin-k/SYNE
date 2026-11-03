@@ -80,7 +80,8 @@ fun HomeScreen(vm: MainViewModel) {
     val t = Syne.type
 
     Box(Modifier.fillMaxSize().background(SynePalette.Bg)) {
-        SignatureObject(orbit, animated = true, modifier = Modifier.fillMaxSize(), centerX = 0.72f, centerY = 0.52f, scale = 0.84f)
+        // 오른쪽 영역(왼쪽 단 끝 ~ 오른쪽 여백)의 가운데, 왼쪽 단 블록의 세로 중심과 같은 높이
+        SignatureObject(orbit, animated = true, modifier = Modifier.fillMaxSize(), centerX = 0.705f, centerY = 0.53f, scale = 0.9f)
 
         Column(Modifier.fillMaxSize().padding(horizontal = d.margin, vertical = 40.dp)) {
             // ---------- 머리줄 ----------
@@ -100,7 +101,8 @@ fun HomeScreen(vm: MainViewModel) {
             }
 
             // ---------- 왼쪽 단 ----------
-            Column(Modifier.width(640.dp).fillMaxHeight()) {
+            // 여백 규칙: 제목→설명 S · 설명→첫 조작 XL · 라벨→조작 S · 조작→조작 L · 조작→시작 버튼 XL(시작을 따로 떼어 위계를 준다)
+            Column(Modifier.width(600.dp).fillMaxHeight()) {
                 Spacer(Modifier.weight(1f))
                 Text("오늘의 움직임을\n음악으로.", style = t.display)
                 Spacer(Modifier.height(d.gapS))
@@ -127,7 +129,7 @@ fun HomeScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(d.gapS))
                 DestinationField(vm, onEditing = { editing = it })
                 if (!editing) {
-                    Spacer(Modifier.height(d.gapL))
+                    Spacer(Modifier.height(d.gapXL))
                     SyneButton(
                         if (playing) "사운드 멈추기" else "내 사운드 만들기",
                         { vm.toggleSong() },
@@ -137,7 +139,7 @@ fun HomeScreen(vm: MainViewModel) {
                         icon = if (playing) SyneIcon.Pause else SyneIcon.Play,
                     )
                 }
-                Spacer(Modifier.weight(1.2f))
+                Spacer(Modifier.weight(1f))
             }
         }
     }

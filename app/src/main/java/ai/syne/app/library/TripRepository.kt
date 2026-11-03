@@ -9,6 +9,8 @@ import ai.syne.core.share.BundleManifest
 import ai.syne.core.share.SampleLite
 import ai.syne.core.share.SharedTrack
 import ai.syne.core.share.Timeline
+import ai.syne.core.share.EditRules
+import ai.syne.core.share.UserEdit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -268,7 +270,38 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
         ai.syne.core.art.WaveData(lines, t.avgSmoothness.toInt(), notes)
     }
 
-    fun trackRows(genre: String?) = dao.trackRows(genre)
+    fun trackRows(genre: String?, favOnly: Boolean = false) = dao.trackRows(genre, favOnly)
+
+    // ---- 사용자 편집(제목·설명·메모·태그·즐겨찾기) — 주행 기록과 분리 저장 ----
+    fun edit(tripId: Long): Flow<UserEdit> = dao.editFlow(tripId).map { it?.toEdit() ?: UserEdit.None }
+
+    /** 편집 저장. 규칙(EditRules)으로 정리한 값만 저장하고, updatedAt을 지금으로 바꾼다 */
+    suspend fun saveEdit(tripId: Long, title: String?, description: String?, memo: String?, tags: List<String>) = withContext(Dispatchers.IO) {
+        val prev = dao.edit(tripId)
+        dao.upsertEdit(
+            TrackEditEntity(
+                tripId,
+                EditRules.clean(title, EditRules.TITLE_MAX, singleLine = true),
+                EditRules.clean(description, EditRules.DESCRIPTION_MAX),
+                EditRules.clean(memo, EditRules.MEMO_MAX),
+                org.json.JSONArray(EditRules.tags(tags)).toString(),
+                prev?.favorite ?: false,
+                System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun toggleFavorite(tripId: Long) = withContext(Dispatchers.IO) {
+        val prev = dao.edit(tripId)
+        dao.upsertEdit(
+            (prev ?: TrackEditEntity(tripId, null, null, null, "[]", false, 0)).let { it.copy(favorite = !it.favorite, updatedAt = System.currentTimeMillis()) },
+        )
+    }
+
+    private fun TrackEditEntity.toEdit(): UserEdit {
+        val arr = runCatching { org.json.JSONArray(tagsJson) }.getOrNull()
+        return UserEdit(customTitle, description, memo, if (arr == null) emptyList() else List(arr.length()) { arr.getString(it) }, favorite, updatedAt)
+    }
 
     // ---- 화면용 ----
     fun albumCards() = dao.albumCards()
@@ -311,6 +344,8 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                 timeline = Timeline.build(samples.map { SampleLite(it.tSec, it.speedKmh, it.section) }, t.songSec),
                 tags = tags.filter { it.startsWith("genre:") || it.startsWith("kind:") || it.startsWith("art2:") },
                 coverFile = cover?.let { "covers/$uid.jpg" }, audioFile = audio?.let { "audio/$uid.m4a" }, audioSec = audio?.let { 30f },
+                edit = dao.edit(t.id)?.toEdit(),
+                timeZone = java.util.TimeZone.getDefault().id,
             )
         }
         AlbumBundle.write(out, BundleManifest(BundleManifest.SCHEMA, System.currentTimeMillis(), "car:$deviceTag", tracks), files)

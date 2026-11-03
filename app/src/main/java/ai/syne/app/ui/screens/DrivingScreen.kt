@@ -44,7 +44,8 @@ fun DrivingScreen(vm: MainViewModel) {
     val t = Syne.type
 
     BoxWithConstraints(Modifier.fillMaxSize().background(SynePalette.Bg)) {
-        SignatureObject(ui.orbit, animated = false, modifier = Modifier.fillMaxSize(), centerX = 0.7f, centerY = 0.5f, scale = 0.95f)
+        // 글자 묶음(왼쪽 아래)과 겹치지 않게 오른쪽 위로 비켜 둔다
+        SignatureObject(ui.orbit, animated = false, modifier = Modifier.fillMaxSize(), centerX = 0.7f, centerY = 0.43f, scale = 1.0f)
 
         Column(Modifier.align(Alignment.BottomStart).padding(start = d.margin, bottom = 64.dp).width(maxWidth * 0.46f)) {
             // 코스(목적지)
@@ -63,29 +64,36 @@ fun DrivingScreen(vm: MainViewModel) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(ui.arriveAt!!, style = t.numericL)
                     Spacer(Modifier.width(d.gapM))
-                    ui.remain?.let { Text(it, style = t.title.copy(color = SynePalette.TextSecondary), modifier = Modifier.padding(bottom = 12.dp)) }
+                    ui.remain?.let { Text(it, style = t.title.copy(color = SynePalette.Text.copy(alpha = 0.72f)), modifier = Modifier.padding(bottom = 14.dp)) }
                 }
             } else {
                 Text("내비 경로가 없어도 곡은 계속 만들어져요", style = t.body)
             }
 
-            // 생성 상태(단계)
+            // 생성 상태(단계) — 차콜 면 위에 묶어 '음악' 정보로 구분, 대비를 높인다
             Spacer(Modifier.height(d.gapL))
-            StatusIndicator(ui.status, ui.statusTitle, style = t.title)
-            Spacer(Modifier.height(d.gapXS))
-            Text(ui.statusDetail, style = t.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.clip(RoundedCornerShape(d.radiusM)).background(SynePalette.Surface).padding(horizontal = d.gapL, vertical = d.gapM)) {
+                StatusIndicator(ui.status, ui.statusTitle, style = t.title)
+                Spacer(Modifier.height(d.gapXS))
+                Text(ui.statusDetail, style = t.body.copy(color = SynePalette.Text.copy(alpha = 0.82f)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
 
-            // 부드러움(금빛 5칸)
+            // 부드러움: 금빛 5칸 + 말(색과 칸 수만으로 판단하지 않게)
             Spacer(Modifier.height(d.gapL))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("부드러움", style = t.label)
+                Text("부드러움", style = t.label.copy(color = SynePalette.Text.copy(alpha = 0.8f)))
                 Spacer(Modifier.width(d.gapM))
                 val filled = ((ui.smoothness + 10) / 20).coerceIn(0, 5)
                 Row(horizontalArrangement = Arrangement.spacedBy(d.gapXS)) {
                     repeat(5) { i ->
-                        Box(Modifier.width(36.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(if (i < filled) SynePalette.Gold else SynePalette.LineStrong))
+                        Box(Modifier.width(44.dp).height(10.dp).clip(RoundedCornerShape(5.dp)).background(if (i < filled) SynePalette.Gold else SynePalette.LineStrong))
                     }
                 }
+                Spacer(Modifier.width(d.gapM))
+                Text(
+                    when { ui.smoothness >= 90 -> "아주 좋음"; ui.smoothness >= 75 -> "좋음"; ui.smoothness >= 55 -> "보통"; else -> "거칠어요" },
+                    style = t.heading.copy(color = SynePalette.Gold),
+                )
             }
         }
     }

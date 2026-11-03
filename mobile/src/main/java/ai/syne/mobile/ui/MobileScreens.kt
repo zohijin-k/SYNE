@@ -28,6 +28,11 @@ import ai.syne.core.design.SynePalette
 import ai.syne.core.design.Waveform
 import ai.syne.core.design.waveLevels
 import ai.syne.core.share.SharedTrack
+import ai.syne.core.share.EditRules
+import ai.syne.core.share.UserEdit
+import ai.syne.core.design.FavoriteButton
+import ai.syne.core.design.SyneTextField
+import ai.syne.core.design.TagChip
 import ai.syne.core.share.SyncState
 import ai.syne.core.share.TimelineEvent
 import ai.syne.mobile.MobileViewModel
@@ -51,6 +56,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,6 +76,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,12 +107,22 @@ private val ART = mapOf(
 )
 private fun dur(sec: Float) = "%d:%02d".format(sec.toInt() / 60, sec.toInt() % 60)
 private fun km(m: Int) = "%.1f".format(m / 1000f)
-private fun day(ms: Long) = SimpleDateFormat("yyyy.MM.dd (E)", Locale.KOREA).format(Date(ms))
-private fun hm(ms: Long) = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(ms))
-private fun timeOfDay(ms: Long) = when (Calendar.getInstance().apply { timeInMillis = ms }.get(Calendar.HOUR_OF_DAY)) {
+/**
+ * 시간대 정책: 주행 기록의 날짜·시각은 **주행한 곳(차량)의 현지 시각**으로 표시한다(번들의 timeZone).
+ * 그래서 차량과 휴대폰이 같은 곡을 같은 날짜로 보여 준다. timeZone이 없는 예전 번들만 이 기기 시간대로 표시한다.
+ */
+private fun fmt(pattern: String, ms: Long, tz: String?) = SimpleDateFormat(pattern, Locale.KOREA).apply { tz?.let { timeZone = java.util.TimeZone.getTimeZone(it) } }.format(Date(ms))
+private fun SharedTrack.day(ms: Long = startedAt) = fmt("yyyy.MM.dd (E)", ms, timeZone)
+private fun SharedTrack.hm(ms: Long = startedAt) = fmt("HH:mm", ms, timeZone)
+/** 휴대폰 시간대와 다를 때만 붙이는 표시(예: ' · KST') */
+private fun SharedTrack.zoneNote(): String = timeZone?.takeIf { it != java.util.TimeZone.getDefault().id }
+    ?.let { " · " + java.util.TimeZone.getTimeZone(it).getDisplayName(false, java.util.TimeZone.SHORT, Locale.KOREA) } ?: ""
+private fun SharedTrack.timeOfDay(ms: Long = startedAt) = when (Calendar.getInstance(timeZone?.let { java.util.TimeZone.getTimeZone(it) } ?: java.util.TimeZone.getDefault()).apply { timeInMillis = ms }.get(Calendar.HOUR_OF_DAY)) {
     in 5..7 -> "새벽"; in 8..11 -> "아침"; in 12..16 -> "낮"; in 17..19 -> "저녁"; else -> "밤"
 }
-private fun title(t: SharedTrack) = "Vol.${t.volume} · ${genreLabel(t.genre)}"
+private fun autoTitle(t: SharedTrack) = "Vol.${t.volume} · ${genreLabel(t.genre)}"
+/** 화면 제목: 사용자 제목이 있으면 그것, 없으면 자동 제목 */
+private fun title(t: SharedTrack, e: UserEdit) = EditRules.displayTitle(autoTitle(t), e)
 
 // =====================================================================
 //  루트: 하단 탭 + 상세 화면
@@ -124,6 +142,7 @@ fun MobileRoot(vm: MobileViewModel, onImport: () -> Unit, onBackExit: () -> Unit
                     is Screen.AlbumDetail -> AlbumDetail(vm, s.uid)
                     is Screen.NowPlaying -> NowPlaying(vm, s.uid)
                     is Screen.Record -> RecordScreen(vm, s.uid)
+                    is Screen.Edit -> EditScreen(vm, s.uid)
                     null -> when (tab) {
                         Tab.Home -> HomeTab(vm, onImport)
                         Tab.Library -> LibraryTab(vm, onImport)
@@ -132,7 +151,7 @@ fun MobileRoot(vm: MobileViewModel, onImport: () -> Unit, onBackExit: () -> Unit
                     }
                 }
             }
-            if (screen !is Screen.NowPlaying) BottomNav(tab) { vm.selectTab(it) }
+            if (screen !is Screen.NowPlaying && screen !is Screen.Edit) BottomNav(tab) { vm.selectTab(it) }
         }
         toast?.let {
             LaunchedEffect(it) { delay(2600); vm.clearToast() }
@@ -176,7 +195,7 @@ private fun EmptyLibrary(onImport: () -> Unit) {
         Spacer(Modifier.height(d.gapS))
         Text("아직 가져온 앨범이 없어요", style = Syne.type.heading)
         Spacer(Modifier.height(d.gapXS))
-        Text("차량 SYNE 보관함에서 ‘휴대폰으로 보내기’로 만든 .syne 파일을 이 휴대폰으로 옮긴 뒤 가져오세요.", style = Syne.type.body)
+        Text("차량 SYNE 보관함의 ‘휴대폰용 파일 만들기’로 만든 .syne 파일을 USB·파일 공유로 이 휴대폰에 옮긴 뒤 가져오세요. 자동으로 전송되지는 않아요.", style = Syne.type.body)
         Spacer(Modifier.height(d.gapM))
         SyneButton("번들 파일 가져오기", onImport, Modifier.fillMaxWidth(), icon = SyneIcon.Import)
     }
@@ -194,7 +213,10 @@ private fun HomeTab(vm: MobileViewModel, onImport: () -> Unit) {
     val play by vm.player.state.collectAsStateWithLifecycle()
     val d = Syne.dims
     val t = Syne.type
-    val shown = tracks.filter { filter == null || it.genre == filter }
+    val edits by vm.store.edits.collectAsStateWithLifecycle()
+    val shown = tracks.filter {
+        when (filter) { null -> true; MobileViewModel.FAVORITES -> edits[it.uid]?.favorite == true; else -> it.genre == filter }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = d.margin)) {
         Row(Modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -202,17 +224,18 @@ private fun HomeTab(vm: MobileViewModel, onImport: () -> Unit) {
             Spacer(Modifier.weight(1f))
             SyncBadge(bundle.state, bundle.lastAt) { vm.selectTab(Tab.Connect) }
         }
-        Box(Modifier.fillMaxWidth().height(150.dp)) {
-            SignatureObject(
-                OrbitParams.from(tracks.firstOrNull()?.let { WaveData(5, it.smoothness, it.notes.take(12)) } ?: WaveData.Calm, seed = 11),
-                animated = true, modifier = Modifier.fillMaxSize(), centerX = 0.8f, centerY = 0.5f, scale = 1.25f,
-            )
-            Column(Modifier.align(Alignment.CenterStart)) {
-                Text("당신의 드라이브가\n만든 음악 앨범들", style = t.display)
-                Spacer(Modifier.height(d.gapXS))
-                Text("주행의 풍경과 리듬이 담긴 앨범을 다시 들어 보세요.", style = t.body)
+        // 헤드라인과 궤도 그래픽은 각자 자리(겹치지 않게): 글자 단 | 그래픽 칸
+        Row(Modifier.fillMaxWidth().height(112.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("당신의 드라이브가\n만든 음악 앨범들", style = t.display, modifier = Modifier.weight(1f))
+            Box(Modifier.size(width = 132.dp, height = 112.dp)) {
+                SignatureObject(
+                    OrbitParams.from(tracks.firstOrNull()?.let { WaveData(5, it.smoothness, it.notes.take(12)) } ?: WaveData.Calm, seed = 11),
+                    animated = true, modifier = Modifier.fillMaxSize(), centerX = 0.5f, centerY = 0.5f, scale = 1.15f,
+                )
             }
         }
+        Spacer(Modifier.height(d.gapXS))
+        Text("주행의 풍경과 리듬이 담긴 앨범을 다시 들어 보세요.", style = t.body)
         Spacer(Modifier.height(d.gapL))
         if (tracks.isEmpty()) {
             EmptyLibrary(onImport)
@@ -227,7 +250,7 @@ private fun HomeTab(vm: MobileViewModel, onImport: () -> Unit) {
         }
         Spacer(Modifier.height(d.gapM))
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            FilterChips(listOf(Choice(null, "전체")) + GENRES.map { Choice(it.first, it.second) }, filter, vm::setFilter)
+            FilterChips(listOf(Choice(null, "전체"), Choice(MobileViewModel.FAVORITES, "♥ 즐겨찾기")) + GENRES.map { Choice(it.first, it.second) }, filter, vm::setFilter)
         }
         Spacer(Modifier.height(d.gapM))
         // 최신 앨범(대표)
@@ -242,9 +265,12 @@ private fun HomeTab(vm: MobileViewModel, onImport: () -> Unit) {
                 Spacer(Modifier.width(d.gapM))
                 Column(Modifier.weight(1f)) {
                     Text("가장 최근 앨범", style = t.label.copy(color = SynePalette.Primary))
-                    Text(title(f), style = t.title, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(title(f, edits[f.uid] ?: UserEdit.None), style = t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (edits[f.uid]?.favorite == true) { Spacer(Modifier.width(d.gapXS)); Icon(SyneIcon.HeartFill, SynePalette.Gold, size = 18.dp) }
+                    }
                     Text(f.albumName, style = t.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${day(f.startedAt)} · ${dur(f.songSec)}", style = t.meta)
+                    Text("${f.day()} · ${dur(f.songSec)}", style = t.meta)
                 }
                 PlayButton(play.uid == f.uid && play.playing, vm.player.canPlay(f), { vm.player.play(f) }, size = 48.dp)
             }
@@ -254,7 +280,8 @@ private fun HomeTab(vm: MobileViewModel, onImport: () -> Unit) {
         Spacer(Modifier.height(d.gapS))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(d.gapM)) {
             items(shown.drop(1).take(12), key = { it.uid }) { a ->
-                AlbumCard(vm.store.file(a.coverFile), "Vol.${a.volume}", genreLabel(a.genre), a.smoothness, false, { vm.open(Screen.AlbumDetail(a.uid)) }, Modifier.width(132.dp))
+                val e = edits[a.uid] ?: UserEdit.None
+                AlbumCard(vm.store.file(a.coverFile), title(a, e), genreLabel(a.genre), null, false, { vm.open(Screen.AlbumDetail(a.uid)) }, Modifier.width(132.dp), favorite = e.favorite)
             }
         }
         Spacer(Modifier.height(d.gapXL))
@@ -288,7 +315,10 @@ private fun LibraryTab(vm: MobileViewModel, onImport: () -> Unit) {
     val tracks by vm.store.tracks.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     val d = Syne.dims
-    val shown = tracks.filter { filter == null || it.genre == filter }
+    val edits by vm.store.edits.collectAsStateWithLifecycle()
+    val shown = tracks.filter {
+        when (filter) { null -> true; MobileViewModel.FAVORITES -> edits[it.uid]?.favorite == true; else -> it.genre == filter }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = d.margin)) {
         Row(Modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("보관함", style = Syne.type.display)
@@ -297,7 +327,7 @@ private fun LibraryTab(vm: MobileViewModel, onImport: () -> Unit) {
         }
         if (tracks.isEmpty()) { EmptyLibrary(onImport); return@Column }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            FilterChips(listOf(Choice(null, "전체")) + GENRES.map { Choice(it.first, it.second) }, filter, vm::setFilter)
+            FilterChips(listOf(Choice(null, "전체"), Choice(MobileViewModel.FAVORITES, "♥ 즐겨찾기")) + GENRES.map { Choice(it.first, it.second) }, filter, vm::setFilter)
         }
         Spacer(Modifier.height(d.gapM))
         LazyVerticalGrid(
@@ -305,7 +335,12 @@ private fun LibraryTab(vm: MobileViewModel, onImport: () -> Unit) {
             contentPadding = PaddingValues(bottom = d.gapXL),
         ) {
             items(shown, key = { it.uid }) { a ->
-                AlbumCard(vm.store.file(a.coverFile), title(a), "${a.albumName.substringAfterLast("→ ")} · ${day(a.startedAt)}", a.smoothness, false, { vm.open(Screen.AlbumDetail(a.uid)) })
+                val e = edits[a.uid] ?: UserEdit.None
+                AlbumCard(
+                    vm.store.file(a.coverFile), title(a, e),
+                    if (e.customTitle != null) "${autoTitle(a)} · ${a.albumName.substringAfterLast("→ ")}" else "${a.albumName.substringAfterLast("→ ")} · ${a.day()}",
+                    null, false, { vm.open(Screen.AlbumDetail(a.uid)) }, favorite = e.favorite,
+                )
             }
         }
     }
@@ -326,7 +361,7 @@ private fun RecordsTab(vm: MobileViewModel, onImport: () -> Unit) {
         LazyColumn(contentPadding = PaddingValues(bottom = d.gapXL)) {
             var lastDay = ""
             tracks.forEach { tr ->
-                val dd = day(tr.startedAt)
+                val dd = tr.day()
                 if (dd != lastDay) {
                     lastDay = dd
                     item(key = "h$dd") { Text(dd, style = t.label, modifier = Modifier.padding(top = d.gapL, bottom = d.gapS)) }
@@ -340,7 +375,7 @@ private fun RecordsTab(vm: MobileViewModel, onImport: () -> Unit) {
                         Spacer(Modifier.width(d.gapM))
                         Column(Modifier.weight(1f)) {
                             Text(tr.albumName, style = t.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${hm(tr.startedAt)} 출발 · ${km(tr.distanceM)}km · ${dur(tr.songSec)}", style = t.meta)
+                            Text("${tr.hm()} 출발 · ${km(tr.distanceM)}km · ${dur(tr.songSec)}", style = t.meta)
                         }
                         ScoreText(tr.smoothness, t.control)
                     }
@@ -374,7 +409,9 @@ private fun ConnectTab(vm: MobileViewModel, onImport: () -> Unit) {
             bundle.lastAt?.let { Text("마지막 가져오기 ${SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.KOREA).format(Date(it))} · ${tracks.size}곡", style = t.meta) }
             bundle.message?.takeIf { bundle.state == SyncState.ERROR }?.let { Text(it, style = t.meta.copy(color = SynePalette.Error)) }
             Spacer(Modifier.height(d.gapM))
-            Text("1. 차량 SYNE ▸ 보관함 ▸ ‘휴대폰으로 보내기’\n2. 만들어진 .syne 파일을 USB·파일 공유로 휴대폰에 옮기기\n3. 아래 버튼으로 가져오기 — 같은 곡은 중복되지 않아요", style = t.body)
+            Text("1. 차량 SYNE ▸ 보관함 ▸ ‘휴대폰용 파일 만들기’\n2. 다운로드/SYNE의 .syne 파일을 USB·파일 공유로 휴대폰에 옮기기\n3. 아래 버튼으로 가져오기 — 같은 곡은 중복되지 않아요", style = t.body)
+            Spacer(Modifier.height(d.gapS))
+            Text("같은 곡을 다시 가져오면 주행 기록·음악·아트는 새 파일로 맞추고, 제목·메모·태그·즐겨찾기는 더 나중에 고친 쪽을 남겨요. 휴대폰에서 고친 내용은 차량으로 돌아가지 않아요.", style = t.meta)
             Spacer(Modifier.height(d.gapM))
             SyneButton("번들 파일 가져오기", onImport, Modifier.fillMaxWidth(), icon = SyneIcon.Import)
         }
@@ -397,42 +434,70 @@ private fun ConnectTab(vm: MobileViewModel, onImport: () -> Unit) {
 @Composable
 private fun AlbumDetail(vm: MobileViewModel, uid: String) {
     val tr = vm.track(uid) ?: return
+    val edits by vm.store.edits.collectAsStateWithLifecycle()
+    val e = edits[uid] ?: UserEdit.None
     val ctx = LocalContext.current
     val d = Syne.dims
     val t = Syne.type
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = d.margin)) {
-        NavHeader("앨범 상세", { vm.back() })
+        NavHeader("앨범 상세", { vm.back() }) {
+            FavoriteButton(e.favorite, { vm.toggleFavorite(uid) }, label = false)
+            Spacer(Modifier.width(d.gapXS))
+            IconButton(SyneIcon.Edit, { vm.open(Screen.Edit(uid)) })
+        }
         Spacer(Modifier.height(d.gapS))
         Cover(vm.store.file(tr.coverFile), Modifier.fillMaxWidth(0.82f).aspectRatio(1f).align(Alignment.CenterHorizontally), targetPx = 1024, corner = d.radiusM, placeholder = "앨범 아트 없음")
         Spacer(Modifier.height(d.gapL))
-        Text(title(tr), style = t.display)
-        Text(tr.albumName, style = t.heading.copy(color = SynePalette.TextSecondary))
+        Text(title(tr, e), style = t.display, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text((if (e.customTitle != null) "${autoTitle(tr)} · " else "") + tr.albumName, style = t.heading.copy(color = SynePalette.TextSecondary))
         Spacer(Modifier.height(d.gapS))
-        Row(horizontalArrangement = Arrangement.spacedBy(d.gapM)) {
-            MetaRow(SyneIcon.Calendar, "${day(tr.startedAt)} ${hm(tr.startedAt)}–${hm(tr.endedAt)}")
-        }
+        MetaRow(SyneIcon.Calendar, "${tr.day()} ${tr.hm()}–${tr.hm(tr.endedAt)}${tr.zoneNote()}")
         Row(horizontalArrangement = Arrangement.spacedBy(d.gapM)) {
             MetaRow(SyneIcon.Music, genreLabel(tr.genre))
             MetaRow(SyneIcon.Clock, dur(tr.songSec))
             tr.artMedium?.let { MetaRow(SyneIcon.Spark, (ART[it] ?: it) + if (tr.artSource == "ai") " · AI" else "") }
         }
+        // 사용자가 쓴 글(설명) — 자동 기록과 구분되는 본문
+        e.description?.let {
+            Spacer(Modifier.height(d.gapM))
+            Text(it, style = t.body.copy(color = SynePalette.Text))
+        }
+        if (e.tags.isNotEmpty()) {
+            Spacer(Modifier.height(d.gapS))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.gapXS)) { e.tags.forEach { TagChip(it) } }
+        }
+        Spacer(Modifier.height(d.gapL))
+        val canPlay = vm.player.canPlay(tr)
+        SyneButton(if (canPlay) "하이라이트 재생" else "재생할 음악 파일 없음", { vm.player.play(tr); vm.open(Screen.NowPlaying(uid)) }, Modifier.fillMaxWidth(), size = ButtonSize.Large, icon = SyneIcon.Play, enabled = canPlay)
         Spacer(Modifier.height(d.gapM))
+        // 개인 메모 — '나만 보는 기록'으로 따로, 비어 있으면 쓰기 안내
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(d.radiusM)).background(SynePalette.Surface).clickable { vm.open(Screen.Edit(uid)) }.padding(d.cardPad),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(SyneIcon.Edit, SynePalette.TextSecondary, size = 16.dp)
+                Spacer(Modifier.width(d.gapXS))
+                Text("내 메모", style = t.label)
+            }
+            Spacer(Modifier.height(d.gapXS))
+            Text(e.memo ?: "그날의 기분이나 있었던 일을 적어 보세요.", style = t.body.copy(color = if (e.memo != null) SynePalette.Text else SynePalette.TextTertiary))
+        }
+        Spacer(Modifier.height(d.gapM))
+        Text("주행 기록", style = t.label)
+        Spacer(Modifier.height(d.gapXS))
         Row(horizontalArrangement = Arrangement.spacedBy(d.gapS)) {
             StatTile(SyneIcon.Distance, "거리", km(tr.distanceM), "km", Modifier.weight(1f))
             StatTile(SyneIcon.Clock, "시간", dur(tr.songSec), "", Modifier.weight(1f))
             StatTile(SyneIcon.Smooth, "부드러움", "${tr.smoothness}", "%", Modifier.weight(1f), accent = true)
         }
-        Spacer(Modifier.height(d.gapL))
-        val canPlay = vm.player.canPlay(tr)
-        SyneButton(if (canPlay) "하이라이트 재생" else "재생할 음악 파일 없음", { vm.player.play(tr); vm.open(Screen.NowPlaying(uid)) }, Modifier.fillMaxWidth(), size = ButtonSize.Large, icon = SyneIcon.Play, enabled = canPlay)
-        Spacer(Modifier.height(d.gapS))
+        Spacer(Modifier.height(d.gapM))
         Row(horizontalArrangement = Arrangement.spacedBy(d.gapS)) {
-            SyneButton("주행 기록", { vm.open(Screen.Record(uid)) }, Modifier.weight(1f), kind = ButtonKind.Secondary, icon = SyneIcon.Record)
+            SyneButton("타임라인", { vm.open(Screen.Record(uid)) }, Modifier.weight(1f), kind = ButtonKind.Secondary, icon = SyneIcon.Record)
             SyneButton("공유", {
-                // 실제 공유: 앨범 아트 이미지 + 글
+                // 실제 공유: 앨범 아트 이미지 + 글(메모는 개인 기록이라 넣지 않는다)
                 val f = vm.store.file(tr.coverFile)
                 val send = Intent(Intent.ACTION_SEND).apply {
-                    putExtra(Intent.EXTRA_TEXT, "SYNE · ${tr.albumName} ${title(tr)} — 주행 ${km(tr.distanceM)}km, 부드러움 ${tr.smoothness}%")
+                    putExtra(Intent.EXTRA_TEXT, "SYNE · ${title(tr, e)} — ${tr.albumName}, 주행 ${km(tr.distanceM)}km, 부드러움 ${tr.smoothness}%")
                     if (f != null) {
                         type = "image/jpeg"
                         putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(ctx, "ai.syne.mobile.files", f))
@@ -443,6 +508,85 @@ private fun AlbumDetail(vm: MobileViewModel, uid: String) {
             }, Modifier.weight(1f), kind = ButtonKind.Secondary, icon = SyneIcon.Share)
         }
         Spacer(Modifier.height(d.gapXL))
+    }
+}
+
+// =====================================================================
+//  앨범 편집(모바일) — 입력 편의 우선
+// =====================================================================
+
+@Composable
+private fun EditScreen(vm: MobileViewModel, uid: String) {
+    val tr = vm.track(uid) ?: return
+    val start = remember(uid) { vm.store.edit(uid) }
+    var title by remember(uid) { mutableStateOf(start.customTitle ?: "") }
+    var description by remember(uid) { mutableStateOf(start.description ?: "") }
+    var memo by remember(uid) { mutableStateOf(start.memo ?: "") }
+    var tags by remember(uid) { mutableStateOf(start.tags) }
+    var tagInput by remember(uid) { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    val dirty = title != (start.customTitle ?: "") || description != (start.description ?: "") || memo != (start.memo ?: "") || tags != start.tags || tagInput.isNotBlank()
+    val d = Syne.dims
+    val t = Syne.type
+    fun addTag() { tags = EditRules.tags(tags + tagInput); tagInput = "" }
+    fun leave() { if (dirty) confirmLeave = true else vm.back() }
+    BackHandler { leave() }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
+        NavHeader("앨범 편집", ::leave, Modifier.padding(horizontal = d.margin), leading = SyneIcon.Close) {
+            SyneButton("저장", { error = vm.saveEdit(uid, title, description, memo, tags + listOfNotNull(EditRules.tag(tagInput))) }, size = ButtonSize.Compact)
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = d.margin)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Cover(vm.store.file(tr.coverFile), Modifier.size(72.dp), targetPx = 256)
+                Spacer(Modifier.width(d.gapM))
+                Column {
+                    Text(EditRules.clean(title, EditRules.TITLE_MAX, true) ?: autoTitle(tr), style = t.heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${autoTitle(tr)} · ${tr.day()}", style = t.meta)
+                }
+            }
+            Spacer(Modifier.height(d.gapS))
+            Text("음악·앨범 아트·주행 기록은 바뀌지 않아요.", style = t.meta.copy(color = SynePalette.TextTertiary))
+            Spacer(Modifier.height(d.gapL))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("제목", style = t.label, modifier = Modifier.weight(1f))
+                if (title.isNotEmpty()) Text("기본 제목으로", style = t.label.copy(color = SynePalette.Primary), modifier = Modifier.clip(RoundedCornerShape(d.radiusS)).clickable { title = "" }.padding(8.dp))
+            }
+            SyneTextField(title, { title = it.replace("\n", " ") }, "비우면 ‘${autoTitle(tr)}’", Modifier.fillMaxWidth(), maxChars = EditRules.TITLE_MAX)
+            Spacer(Modifier.height(d.gapM))
+            Text("설명", style = t.label)
+            SyneTextField(description, { description = it }, "이 앨범을 한두 문장으로", Modifier.fillMaxWidth(), singleLine = false, minLines = 3, maxChars = EditRules.DESCRIPTION_MAX)
+            Spacer(Modifier.height(d.gapM))
+            Text("개인 메모 · 나만 보는 기록", style = t.label)
+            SyneTextField(memo, { memo = it }, "그날의 기분이나 있었던 일", Modifier.fillMaxWidth(), singleLine = false, minLines = 5, maxChars = EditRules.MEMO_MAX)
+            Spacer(Modifier.height(d.gapM))
+            Text("태그 · 최대 ${EditRules.TAGS_MAX}개", style = t.label)
+            Spacer(Modifier.height(d.gapXS))
+            if (tags.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(d.gapXS)) {
+                    tags.forEach { tag -> TagChip(tag, onRemove = { tags = tags - tag }) }
+                }
+                Spacer(Modifier.height(d.gapXS))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SyneTextField(tagInput, { tagInput = it }, "#퇴근길", Modifier.weight(1f), imeAction = androidx.compose.ui.text.input.ImeAction.Done, onDone = ::addTag, enabled = tags.size < EditRules.TAGS_MAX)
+                Spacer(Modifier.width(d.gapS))
+                SyneButton("추가", ::addTag, kind = ButtonKind.Secondary, size = ButtonSize.Compact, icon = SyneIcon.Plus, enabled = tagInput.isNotBlank() && tags.size < EditRules.TAGS_MAX)
+            }
+            error?.let { Spacer(Modifier.height(d.gapS)); StatusIndicator(StatusTone.Error, it, style = t.body) }
+            Spacer(Modifier.height(d.gapXL))
+        }
+    }
+    if (confirmLeave) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            containerColor = SynePalette.Surface2,
+            title = { Text("저장하지 않고 나갈까요?", style = t.title) },
+            text = { Text("고친 내용이 사라져요.", style = t.body) },
+            confirmButton = { SyneButton("나가기", { confirmLeave = false; vm.back() }, kind = ButtonKind.Secondary, size = ButtonSize.Compact) },
+            dismissButton = { SyneButton("계속 편집", { confirmLeave = false }, size = ButtonSize.Compact) },
+        )
     }
 }
 
@@ -466,12 +610,14 @@ private fun NowPlaying(vm: MobileViewModel, uid: String) {
         vm.player.play(next); vm.back(); vm.open(Screen.NowPlaying(next.uid))
     }
     Column(Modifier.fillMaxSize().padding(horizontal = d.margin), horizontalAlignment = Alignment.CenterHorizontally) {
-        NavHeader("지금 재생 중", { vm.back() })
+        val edits by vm.store.edits.collectAsStateWithLifecycle()
+        val e = edits[uid] ?: UserEdit.None
+        NavHeader("지금 재생 중", { vm.back() }) { FavoriteButton(e.favorite, { vm.toggleFavorite(uid) }, label = false) }
         Spacer(Modifier.weight(0.6f))
         Cover(vm.store.file(tr.coverFile), Modifier.fillMaxWidth(0.86f).aspectRatio(1f), targetPx = 1024, corner = d.radiusM)
         Spacer(Modifier.height(d.gapXL))
-        Text(title(tr), style = t.display)
-        Text(tr.albumName, style = t.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title(tr, e), style = t.display, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text((if (e.customTitle != null) "${autoTitle(tr)} · " else "") + tr.albumName, style = t.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(d.gapL))
         Waveform(levels, if (mine) play.progress else 0f, Modifier.fillMaxWidth().height(40.dp))
         SeekBar(if (mine) play.progress else 0f, if (mine) vm.player::seek else null, Modifier.fillMaxWidth())
@@ -503,7 +649,7 @@ private fun RecordScreen(vm: MobileViewModel, uid: String) {
     val t = Syne.type
     val stops = tr.timeline.count { it.kind == TimelineEvent.STOP }
     val tags = buildList {
-        add(genreLabel(tr.genre)); add(timeOfDay(tr.startedAt))
+        add(genreLabel(tr.genre)); add(tr.timeOfDay())
         tr.artMedium?.let { add(ART[it] ?: it) }
         if (tr.hardBrakes == 0) add("급제동 없음")
         if (tr.smoothness >= 90) add("아주 부드러움")
@@ -515,8 +661,10 @@ private fun RecordScreen(vm: MobileViewModel, uid: String) {
             Cover(vm.store.file(tr.coverFile), Modifier.size(72.dp), targetPx = 256)
             Spacer(Modifier.width(d.gapM))
             Column {
-                Text(tr.albumName, style = t.heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${day(tr.startedAt)} ${hm(tr.startedAt)} – ${hm(tr.endedAt)}", style = t.meta)
+                val e = vm.store.edits.collectAsStateWithLifecycle().value[uid] ?: UserEdit.None
+                Text(title(tr, e), style = t.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(tr.albumName, style = t.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${tr.day()} ${tr.hm()} – ${tr.hm(tr.endedAt)}${tr.zoneNote()}", style = t.meta)
             }
         }
         Spacer(Modifier.height(d.gapM))
@@ -538,7 +686,7 @@ private fun RecordScreen(vm: MobileViewModel, uid: String) {
         Spacer(Modifier.height(d.gapS))
         // 저장된 값으로만 쓴 요약(지어낸 감상 없음)
         Text(
-            "${timeOfDay(tr.startedAt)} ${hm(tr.startedAt)}, ${tr.albumName.substringBefore(" →")}에서 출발해 ${dur(tr.songSec)} 동안 ${km(tr.distanceM)}km를 달렸어요. " +
+            "${tr.timeOfDay()} ${tr.hm()}, ${tr.albumName.substringBefore(" →")}에서 출발해 ${dur(tr.songSec)} 동안 ${km(tr.distanceM)}km를 달렸어요. " +
                 "정차\u00A0${stops}번, 급제동\u00A0${tr.hardBrakes}\u2060회. 부드러움\u00A0${tr.smoothness}%의 ${genreLabel(tr.genre)} 곡이 되었습니다.",
             style = t.body.copy(color = SynePalette.Text),
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(d.radiusM)).background(SynePalette.Surface).padding(d.cardPad),
@@ -547,7 +695,7 @@ private fun RecordScreen(vm: MobileViewModel, uid: String) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text("주행 타임라인", style = t.title)
             Spacer(Modifier.width(d.gapS))
-            Text("${hm(tr.startedAt)} 출발 기준", style = t.meta)
+            Text("${tr.hm()} 출발 기준", style = t.meta)
         }
         Spacer(Modifier.height(d.gapS))
         if (tr.timeline.isEmpty()) Text("이 곡에는 1초 기록이 없어요.", style = t.body)

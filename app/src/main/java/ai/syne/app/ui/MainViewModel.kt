@@ -52,7 +52,12 @@ sealed interface Route {
     data class Track(val id: Long, val fresh: Boolean = false) : Route
     data object Debug : Route
     data object ArtLab : Route
+    /** 앨범 꾸미기(제목·설명·메모·태그) — 기어 P가 확인될 때만 */
+    data class Edit(val id: Long) : Route
 }
+
+/** 편집 중인 값(기어가 바뀌어 화면이 잠시 주행 화면으로 넘어가도 지워지지 않게 ViewModel에 둔다) */
+data class EditDraft(val tripId: Long, val title: String, val description: String, val memo: String, val tags: List<String>, val tagInput: String = "")
 
 /**
  * 주행 화면 스냅샷(4초마다 갱신, 원칙 1): 시그니처 오브젝트 정지 그래픽 + 곡 한 줄 + 도착 예정 + 부드러움.
@@ -267,7 +272,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val filter: StateFlow<String?> = _filter.asStateFlow()
     fun setFilter(genreId: String?) { _filter.value = genreId }
 
-    val trackRows: StateFlow<List<TrackRow>> = _filter.flatMapLatest { trips.trackRows(it) }
+    /** 필터 키: null 전체 · FAVORITES 즐겨찾기 · 그 밖엔 장르 id */
+    val trackRows: StateFlow<List<TrackRow>> = _filter.flatMapLatest { f -> if (f == FAVORITES) trips.trackRows(null, favOnly = true) else trips.trackRows(f) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** 내비 목적지(홈 '어디로 갈까요?' 패널, 읽기 전용) */
@@ -286,6 +292,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OrbitParams.from(WaveData.Calm))
 
+    // ---------- 사용자 편집 · 즐겨찾기 ----------
+    /** 편집은 기어 P가 '확인'될 때만(UNKNOWN이면 정차를 믿을 수 없으므로 막는다) */
+    val parkConfirmed: StateFlow<Boolean> = syne.signals.gear.map { it == Gear.PARK }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun edit(tripId: Long) = trips.edit(tripId)
+    fun toggleFavorite(tripId: Long) { viewModelScope.launch { trips.toggleFavorite(tripId) } }
+
+    private val _draft = MutableStateFlow<EditDraft?>(null)
+    val draft: StateFlow<EditDraft?> = _draft.asStateFlow()
+
+    /** 편집 화면 열기: 같은 곡의 작성 중인 값이 있으면 그대로 이어서 */
+    fun openEdit(tripId: Long) {
+        if (!parkConfirmed.value) return
+        if (_draft.value?.tripId != tripId) {
+            viewModelScope.launch {
+                val e = trips.edit(tripId).first()
+                _draft.value = EditDraft(tripId, e.customTitle ?: "", e.description ?: "", e.memo ?: "", e.tags)
+                push(Route.Edit(tripId))
+            }
+        } else push(Route.Edit(tripId))
+    }
+
+    fun updateDraft(f: (EditDraft) -> EditDraft) { _draft.value?.let { _draft.value = f(it) } }
+
+    /** 저장. 문제가 있으면 문구를 돌려주고 저장하지 않는다 */
+    fun saveDraft(): String? {
+        val d = _draft.value ?: return null
+        ai.syne.core.share.EditRules.problem(d.title, d.description, d.memo)?.let { return it }
+        val tags = d.tags + listOfNotNull(ai.syne.core.share.EditRules.tag(d.tagInput))
+        viewModelScope.launch { trips.saveEdit(d.tripId, d.title, d.description, d.memo, tags) }
+        _draft.value = null
+        pop()
+        return null
+    }
+
+    fun cancelDraft() { _draft.value = null; pop() }
+
     // ---------- 보관함 선택 · 결과물 상태 ----------
     private val _selected = MutableStateFlow<Long?>(null)
     /** 보관함에서 고른 곡(없으면 가장 최근 곡) */
@@ -299,7 +343,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun drivenMeters(id: Long) = trips.drivenMeters(id)
     fun file(rel: String?) = trips.file(rel)
 
-    // ---------- 휴대폰으로 보내기(번들 파일) ----------
+    // ---------- 휴대폰용 파일 만들기(번들 파일, 직접 전송 아님) ----------
+    companion object { const val FAVORITES = "fav" }
+
     sealed interface ExportState {
         data object Idle : ExportState
         data object Working : ExportState

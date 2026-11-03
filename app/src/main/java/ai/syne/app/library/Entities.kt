@@ -124,7 +124,29 @@ data class TrackRow(
     val smoothness: Float,
     val coverPath: String?,
     val songSec: Float,
+    /** 사용자 제목(없으면 null) */
+    val customTitle: String? = null,
+    val favorite: Boolean = false,
 )
 
 /** 타임라인·거리 계산용 1초 기록 요약 */
 data class SampleLiteRow(val tSec: Int, val speedKmh: Float, val section: String)
+
+/**
+ * 사용자가 직접 쓴 곡 정보(제목·설명·메모·태그·즐겨찾기) — 자동 주행 기록(trips)과 분리된 테이블.
+ * 행이 없으면 '편집 안 함'. 곡을 지우면 함께 지워진다(CASCADE). 곡 ID·파일은 건드리지 않는다.
+ */
+@Entity(
+    tableName = "track_edits",
+    foreignKeys = [ForeignKey(TripEntity::class, ["id"], ["tripId"], onDelete = ForeignKey.CASCADE)],
+)
+data class TrackEditEntity(
+    @PrimaryKey val tripId: Long,
+    val customTitle: String?,
+    val description: String?,
+    val memo: String?,
+    /** JSON 배열 문자열 */
+    val tagsJson: String,
+    val favorite: Boolean,
+    val updatedAt: Long,
+)

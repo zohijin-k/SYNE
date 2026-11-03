@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 
 /** SYNE 선 아이콘(24 격자, 같은 선 굵기·둥근 끝). 외부 아이콘 세트에 의존하지 않는다 */
-enum class SyneIcon { Home, Play, Pause, Check, Clock, Distance, Smooth, Brake, Pin, Close, Back, Archive, Share, Import, Export, Car, Phone, Music, Sync, Record, Chevron, Spark, Alert, Calendar, Prev, Next }
+enum class SyneIcon { Home, Play, Pause, Check, Clock, Distance, Smooth, Brake, Pin, Close, Back, Archive, Share, Import, Export, Car, Phone, Music, Sync, Record, Chevron, Spark, Alert, Calendar, Prev, Next, Heart, HeartFill, Edit, Plus }
 
 @Composable
 fun Icon(icon: SyneIcon, tint: Color = SynePalette.Text, size: Dp = Syne.dims.icon, modifier: Modifier = Modifier) {
@@ -57,6 +57,19 @@ fun Icon(icon: SyneIcon, tint: Color = SynePalette.Text, size: Dp = Syne.dims.ic
             SyneIcon.Alert -> { circle(12f, 12f, 9f); line(12f, 7.5f, 12f, 13f); circle(12f, 16.5f, 1.1f, true) }
             SyneIcon.Prev -> { drawPath(p(18f, 6f, 9f, 12f, 18f, 18f, close = true), tint); drawRect(tint, Offset(6f * u, 6f * u), Size(2.2f * u, 12f * u)) }
             SyneIcon.Next -> { drawPath(p(6f, 6f, 15f, 12f, 6f, 18f, close = true), tint); drawRect(tint, Offset(15.8f * u, 6f * u), Size(2.2f * u, 12f * u)) }
+            SyneIcon.Heart, SyneIcon.HeartFill -> {
+                val h = Path().apply {
+                    moveTo(12f * u, 20f * u)
+                    cubicTo(4f * u, 14.5f * u, 2.5f * u, 11f * u, 3.2f * u, 8f * u)
+                    cubicTo(4f * u, 4.6f * u, 8.6f * u, 3.6f * u, 12f * u, 7.4f * u)
+                    cubicTo(15.4f * u, 3.6f * u, 20f * u, 4.6f * u, 20.8f * u, 8f * u)
+                    cubicTo(21.5f * u, 11f * u, 20f * u, 14.5f * u, 12f * u, 20f * u)
+                    close()
+                }
+                if (icon == SyneIcon.HeartFill) drawPath(h, tint) else drawPath(h, tint, style = st)
+            }
+            SyneIcon.Edit -> { line(4f, 20f, 4.5f, 16f, 15.5f, 5f, 19f, 8.5f, 8f, 19.5f, 4f, 20f); line(13.5f, 7f, 17f, 10.5f) }
+            SyneIcon.Plus -> { line(12f, 5f, 12f, 19f); line(5f, 12f, 19f, 12f) }
             SyneIcon.Calendar -> { drawRoundRect(tint, Offset(4f * u, 5f * u), Size(16f * u, 15f * u), androidx.compose.ui.geometry.CornerRadius(2f * u), style = st); line(4f, 10f, 20f, 10f); line(8.5f, 3f, 8.5f, 6.5f); line(15.5f, 3f, 15.5f, 6.5f) }
         }
     }
