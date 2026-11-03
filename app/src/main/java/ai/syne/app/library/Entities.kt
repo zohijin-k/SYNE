@@ -125,3 +125,6 @@ data class TrackRow(
     val coverPath: String?,
     val songSec: Float,
 )
+
+/** 타임라인·거리 계산용 1초 기록 요약 */
+data class SampleLiteRow(val tSec: Int, val speedKmh: Float, val section: String)

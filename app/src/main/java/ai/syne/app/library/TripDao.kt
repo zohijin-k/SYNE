@@ -19,6 +19,21 @@ interface TripDao {
     @Insert suspend fun insertAlbum(album: AlbumEntity): Long
 
     @Query("UPDATE trips SET highlightPath = :path WHERE id = :id") suspend fun updateHighlight(id: Long, path: String)
+    @Query("UPDATE trips SET coverPath = :path WHERE id = :id") suspend fun updateCover(id: Long, path: String)
+
+    @Query("SELECT t AS tSec, speedKmh, section FROM trip_samples WHERE tripId = :id ORDER BY t") suspend fun samplesLite(id: Long): List<SampleLiteRow>
+    @Query("SELECT * FROM trips WHERE albumId IS NOT NULL ORDER BY startedAt") suspend fun allTrips(): List<TripEntity>
+    @Query("SELECT tag FROM trip_tags WHERE tripId = :id") suspend fun tags(id: Long): List<String>
+    /** 같은 무드에서 최근에 쓴 앨범 아트 매체(반복 방지용) */
+    @Query("SELECT g.tag FROM trip_tags g JOIN trips t ON t.id = g.tripId WHERE t.genre = :genre AND g.tag LIKE 'art2:%' ORDER BY t.startedAt DESC LIMIT :n")
+    suspend fun recentArtTags(genre: String, n: Int): List<String>
+
+    /** 같은 무드에서 이 시각 이전에 만든 곡 수(앨범 아트 매체 순환용) */
+    @Query("SELECT COUNT(*) FROM trips WHERE genre = :genre AND startedAt < :before") suspend fun countGenreBefore(genre: String, before: Long): Int
+
+    /** 현재 버전(art2)의 무드별 앨범 아트가 아직 없는 곡(예전 경로 커버 포함) */
+    @Query("SELECT * FROM trips WHERE id NOT IN (SELECT tripId FROM trip_tags WHERE tag LIKE 'art2:%') ORDER BY startedAt")
+    suspend fun tripsWithoutArt(): List<TripEntity>
 
     // ---- 코스 분류 ----
     @Query("SELECT * FROM places") suspend fun places(): List<PlaceEntity>

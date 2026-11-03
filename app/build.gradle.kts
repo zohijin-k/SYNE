@@ -15,6 +15,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // 앨범 아트 생성 서버(선택). 비우면 기기 안에서 그린다. 예: ./gradlew -Psyne.coverServer=https://… assembleRelease
+        buildConfigField("String", "COVER_SERVER", "\"${(project.findProperty("syne.coverServer") as String?) ?: ""}\"")
     }
 
     // AAOS CarPropertyManager (속도·기어). 런타임에는 차량 시스템이 제공.
@@ -56,6 +58,7 @@ ksp {
 }
 
 dependencies {
+    implementation(project(":core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

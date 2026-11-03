@@ -45,7 +45,7 @@ import java.util.Locale
  * 신호원 전환·재생 토글은 기어 P에서만.
  */
 @Composable
-fun DebugScreen(vm: DebugViewModel, onClose: () -> Unit) {
+fun DebugScreen(vm: DebugViewModel, onClose: () -> Unit, onArtLab: () -> Unit = {}) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val overLimit = ui.limitKmh?.let { ui.speedKmh > it } == true
     val engine = ui.engine
@@ -63,6 +63,11 @@ fun DebugScreen(vm: DebugViewModel, onClose: () -> Unit) {
             )
             Text("SYNE · debug", color = Fg, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(24.dp))
+            Text(
+                "아트 랩", color = Accent, fontSize = 18.sp,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onArtLab).padding(horizontal = 14.dp, vertical = 10.dp),
+            )
+            Spacer(Modifier.width(16.dp))
             Text(
                 text = when (ui.source) {
                     SignalSource.REAL -> "REAL"

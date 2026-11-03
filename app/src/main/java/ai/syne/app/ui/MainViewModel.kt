@@ -8,7 +8,13 @@ import ai.syne.app.library.AlbumEntity
 import ai.syne.app.library.TrackRow
 import ai.syne.app.library.TripEntity
 import ai.syne.app.service.PlaybackService
+import ai.syne.app.signals.DestinationRef
 import ai.syne.app.signals.Gear
+import ai.syne.app.signals.TurnSignal
+import ai.syne.core.art.OrbitParams
+import ai.syne.core.art.WaveData
+import ai.syne.core.art.decay
+import ai.syne.core.design.StatusTone
 import ai.syne.app.signals.ReplaySignals
 import ai.syne.app.signals.SignalHub
 import ai.syne.app.syneApp
@@ -17,7 +23,10 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,12 +48,35 @@ sealed interface Route {
     data object Home : Route
     data object Library : Route
     data class Album(val id: Long) : Route
-    data class Track(val id: Long) : Route
+    /** fresh = 방금 도착해서 열린 화면(‘주행 완료’ 상태로 보여 준다) */
+    data class Track(val id: Long, val fresh: Boolean = false) : Route
     data object Debug : Route
+    data object ArtLab : Route
 }
 
-/** 주행 화면에 보이는 것은 이것뿐: 파동(정지 그래픽) + '코스 앨범 Vol.n · 장르' 한 줄. 4초마다 갱신 */
-data class DrivingUi(val albumLine: String, val wave: WaveData)
+/**
+ * 주행 화면 스냅샷(4초마다 갱신, 원칙 1): 시그니처 오브젝트 정지 그래픽 + 곡 한 줄 + 도착 예정 + 부드러움.
+ */
+data class DrivingUi(
+    /** 코스 앨범 이름(예측) — 없으면 null */
+    val course: String?,
+    /** "Vol.9" */
+    val volume: String?,
+    val genre: String,
+    val orbit: OrbitParams,
+    /** 도착 시각 "16:33" */
+    val arriveAt: String?,
+    /** 남은 시간 "2분 남음" */
+    val remain: String?,
+    val smoothness: Int,
+    /** 음악 생성 상태(실제 엔진 단계에 대응) */
+    val status: StatusTone,
+    val statusTitle: String,
+    val statusDetail: String,
+)
+
+/** 홈 목적지 입력의 추천 항목. demoCourse가 있으면 데모 주행 코스를 고른다. 좌표는 내부 전용. */
+data class DestinationOption(val name: String, val tag: String, val demoCourse: String? = null, val ref: DestinationRef? = null)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -60,6 +92,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         stack.value = stack.value + r
     }
 
+    /** 홈으로(스택 비우기) */
+    fun goHome() { stack.value = listOf(Route.Home) }
+
+    /** 보관함으로 — 방금 본 곡이 선택된 상태로 */
+    fun openLibrary(selectTrackId: Long? = null) {
+        selectTrackId?.let { _selected.value = it }
+        stack.value = listOf(Route.Home, Route.Library)
+    }
+
     fun pop(): Boolean {
         if (stack.value.size <= 1) return false
         stack.value = stack.value.dropLast(1)
@@ -72,10 +113,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** 지금 만들고 있는 코스 앨범(예측) — 곡 시작 위치·내비 목적지로 계산, 좌표는 화면에 나가지 않음 */
+    // ---------- 목적지(홈 입력): 내비 경로가 있으면 그게 우선, 없으면 직접 고른 목적지 ----------
+    private val _plannedDest = MutableStateFlow<DestinationOption?>(null)
+    val plannedDest: StateFlow<DestinationOption?> = _plannedDest.asStateFlow()
+
+    /** 직접 입력한 이름(추천에서 고르지 않은 자유 입력). 코스 예측에는 쓰지 못하고 표시만 한다. */
+    private val _destText = MutableStateFlow("")
+    val destText: StateFlow<String> = _destText.asStateFlow()
+    fun setDestText(t: String) {
+        _destText.value = t
+        if (_plannedDest.value?.name != t) _plannedDest.value = null
+    }
+
+    private var demoDestinations: List<DestinationOption>? = null
+
+    /** 데모 코스 목적지 이름(assets JSON의 destination.name). 처음 한 번만 읽는다 */
+    private suspend fun demoDestinations(): List<DestinationOption> = demoDestinations ?: withContext(Dispatchers.IO) {
+        ReplaySignals.COURSES.mapNotNull { (course, asset) ->
+            runCatching {
+                val json = getApplication<Application>().assets.open(asset).bufferedReader().use { it.readText() }
+                JSONObject(json).optJSONObject("destination")?.optString("name")?.takeIf { it.isNotBlank() }
+                    ?.let { DestinationOption(it, "DEMO $course", demoCourse = course) }
+            }.getOrNull()
+        }
+    }.also { demoDestinations = it }
+
+    /** 입력 중인 글자에 맞는 추천(데모 코스 목적지 + 저장된 장소). 비어 있으면 전부 */
+    val destOptions: StateFlow<List<DestinationOption>> = _destText.mapLatest { q ->
+        val saved = trips.placeNames().map { (name, ref) -> DestinationOption(name, "SAVED", ref = ref) }
+        (demoDestinations() + saved).distinctBy { it.name }
+            .filter { q.isBlank() || it.name.contains(q.trim(), ignoreCase = true) }
+            .take(5)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun chooseDestination(o: DestinationOption) {
+        _plannedDest.value = o
+        _destText.value = o.name
+        o.demoCourse?.let { selectDemoCourse(it) }
+    }
+
+    /** 지금 만들고 있는 코스 앨범(예측) — 곡 시작 위치·내비 목적지(없으면 직접 고른 장소)로 계산, 좌표는 화면에 나가지 않음 */
     val courseLine: StateFlow<String?> = combine(
-        syne.engine.state.map { it.playing }.distinctUntilChanged(), syne.signals.position, syne.signals.destination,
-    ) { p, pos, dest -> Triple(p, pos, dest) }
+        syne.engine.state.map { it.playing }.distinctUntilChanged(), syne.signals.position, syne.signals.destination, _plannedDest,
+    ) { p, pos, dest, planned -> Triple(p, pos, dest ?: planned?.ref) }
         .mapLatest { (p, pos, dest) -> if (p) trips.predictCourse(pos, dest) else null }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -89,12 +169,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3_000), snapshot())
 
+    /** 마지막 급제동 시각(오브젝트가 잠깐 흐트러졌다가 다음 스냅샷들에서 풀린다) */
+    @Volatile private var lastHardBrakeMs = 0L
+
     private fun snapshot(): DrivingUi {
         val e = syne.engine.state.value
+        val sig = syne.signals
         val genre = syne.genre.value.label
-        val line = courseLine.value?.let { "$it · $genre" } ?: genre
-        val wave = if (e.playing) WaveData(e.layers.size.coerceAtLeast(1), e.smoothness, e.recentNotes) else WaveData.Calm
-        return DrivingUi(line, wave)
+        val line = courseLine.value
+        val cut = line?.lastIndexOf(" Vol.") ?: -1
+        val course = if (cut > 0) line!!.substring(0, cut) else line
+        val volume = if (cut > 0) line!!.substring(cut + 1) else null
+        if (!e.playing) {
+            return DrivingUi(
+                course, volume, genre, OrbitParams.from(WaveData.Calm), null, null, 100,
+                StatusTone.Error, "사운드가 멈춰 있어요", "정차한 뒤 홈에서 다시 시작할 수 있어요",
+            )
+        }
+        val sinceBrake = (System.currentTimeMillis() - lastHardBrakeMs) / 1000f
+        // 에너지 = 편성(레이어 수·멜로디 음색). 속도는 직접 넣지 않는다 — 제한속도 초과 시 편성이 이미 막혀 있다(원칙 2)
+        val toneLevel = e.melodyTone?.ordinal?.plus(1) ?: 0
+        val energy = (((e.layers.size - 1) / 5f) * 0.7f + toneLevel / 3f * 0.3f).coerceIn(0f, 1f)
+        val orbit = OrbitParams(
+            rings = (e.layers.size + 1).coerceIn(3, 7),
+            energy = energy,
+            harmony = e.smoothness / 100f,
+            notes = e.recentNotes,
+            steer = (sig.steeringDeg.value / 90f).coerceIn(-1f, 1f),
+            disruption = if (e.tapeStop) 1f else decay(sinceBrake, 3f).let { if (it < 0.05f) 0f else it },
+            pulse = when (sig.turnSignal.value) { TurnSignal.LEFT -> -1; TurnSignal.RIGHT -> 1; else -> 0 },
+            worn = e.overLimit,
+            resolve = when (e.section) { Section.FINALE -> 0.45f; Section.ENDING, Section.END -> 1f; else -> 0f },
+        )
+        val r = sig.remainSec.value
+        val arriveAt = r?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.KOREA).format(java.util.Date(System.currentTimeMillis() + it * 1000L)) }
+        val remain = r?.let { "${(it + 59) / 60}분 남음" }
+        val g = syne.genre.value
+        val moving = sig.speedKmh.value > 1f
+        val (status, title, detail) = when {
+            e.muted -> Triple(StatusTone.Waiting, "음소거 중", "곡은 계속 만들어지고 있어요")
+            e.section == Section.ENDING || e.section == Section.END -> Triple(StatusTone.Done, "음악 준비 완료", "앨범으로 저장하는 중이에요")
+            e.section == Section.INTRO && !moving && e.bar < 4 -> Triple(StatusTone.Waiting, "주행 데이터 수집 중", "출발하면 리듬과 선율이 더해져요")
+            e.section == Section.INTRO -> Triple(StatusTone.Active, "주행 데이터 수집 중", "속도와 조향으로 첫 선율을 고르는 중")
+            e.ducked -> Triple(StatusTone.Active, "음악 생성 중", "길 안내 중이라 소리를 잠시 낮췄어요")
+            else -> Triple(StatusTone.Active, "음악 생성 중", "${g.label} · ${g.bpm} · 악기 ${e.layers.size}겹")
+        }
+        return DrivingUi(course, volume, genre, orbit, arriveAt, remain, e.smoothness, status, title, detail)
     }
 
     // ---------- 장르 · 재생 ----------
@@ -154,10 +274,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val destination = syne.signals.destination
     val remainSec = syne.signals.remainSec
 
-    /** 홈 히어로 파동: 최근 트랙의 파동(없으면 잔잔한 기본) */
-    val homeWave: StateFlow<WaveData> = trackRows.mapLatest { rows ->
-        rows.firstOrNull()?.let { trips.trackWave(it.id) } ?: WaveData.Calm
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WaveData.Calm)
+    /** 홈 시그니처 오브젝트: 최근 트랙의 음악 데이터로(없으면 잔잔한 기본) */
+    val homeOrbit: StateFlow<OrbitParams> = combine(trackRows, syne.genre) { rows, g -> rows.firstOrNull() to g }
+        .mapLatest { (last, g) ->
+            val base = OrbitParams.from(last?.let { trips.trackWave(it.id) } ?: WaveData.Calm, seed = (last?.id ?: 7L).toInt())
+            // 장르별 결: Hip-hop은 고리가 많고 에너지가 크게, Ambient는 적고 고요하게(SignatureObject는 그대로, 값만 다르게)
+            when (g) {
+                Genre.HIPHOP -> base.copy(rings = (base.rings + 1).coerceAtMost(7), energy = 0.9f, harmony = 0.65f)
+                Genre.AMBIENT -> base.copy(rings = 3, energy = 0.3f, harmony = 1f, resolve = 0.5f)
+                else -> base
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OrbitParams.from(WaveData.Calm))
+
+    // ---------- 보관함 선택 · 결과물 상태 ----------
+    private val _selected = MutableStateFlow<Long?>(null)
+    /** 보관함에서 고른 곡(없으면 가장 최근 곡) */
+    val selectedTrack: StateFlow<Long?> = combine(_selected, trackRows) { sel, rows -> sel?.takeIf { id -> rows.any { it.id == id } } ?: rows.firstOrNull()?.id }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    fun select(id: Long) { _selected.value = id }
+
+    fun highlightState(trip: TripEntity) = trips.highlightState(trip)
+    fun artState(id: Long) = trips.artState(id)
+    val artRemoteConfigured: Boolean get() = trips.artRemoteConfigured
+    suspend fun drivenMeters(id: Long) = trips.drivenMeters(id)
+    fun file(rel: String?) = trips.file(rel)
+
+    // ---------- 휴대폰으로 보내기(번들 파일) ----------
+    sealed interface ExportState {
+        data object Idle : ExportState
+        data object Working : ExportState
+        data class Done(val count: Int, val where: String) : ExportState
+        data class Failed(val reason: String) : ExportState
+    }
+    private val _export = MutableStateFlow<ExportState>(ExportState.Idle)
+    val export: StateFlow<ExportState> = _export.asStateFlow()
+
+    /**
+     * 보관함 전체를 .syne 번들로 내보낸다 — 다운로드/SYNE 폴더(USB·파일 공유로 휴대폰에 옮겨 SYNE 모바일에서 가져오기).
+     * 서버 동기화가 아니라 실제 파일이다. 정차 중에만 버튼이 보인다.
+     */
+    fun exportToPhone() {
+        if (_export.value is ExportState.Working) return
+        _export.value = ExportState.Working
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val name = "SYNE-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".syne"
+            _export.value = runCatching {
+                withContext(Dispatchers.IO) {
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        val values = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                            put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream") // zip이지만 확장자 .syne를 유지
+                            put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "Download/SYNE")
+                        }
+                        val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("저장 위치를 만들 수 없어요")
+                        val n = ctx.contentResolver.openOutputStream(uri)!!.use { trips.exportBundle(it) }
+                        ExportState.Done(n, "다운로드/SYNE/$name")
+                    } else {
+                        val f = java.io.File(ctx.getExternalFilesDir("exports"), name)
+                        val n = f.outputStream().use { trips.exportBundle(it) }
+                        ExportState.Done(n, f.absolutePath)
+                    }
+                }
+            }.getOrElse { ExportState.Failed(it.message ?: "알 수 없는 오류") }
+            SyneLog.i("번들 내보내기: ${_export.value}")
+        }
+    }
 
     suspend fun trackWave(id: Long): WaveData = trips.trackWave(id) ?: WaveData.Calm
 
@@ -169,6 +351,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var player: MediaPlayer? = null
     private val _highlightOf = MutableStateFlow<Long?>(null)
     val highlightOf: StateFlow<Long?> = _highlightOf.asStateFlow()
+
+    /** 하이라이트 재생 위치(0~1). 정차 화면에서만 재생되므로 0.15초 간격 갱신 */
+    private val _highlightProgress = MutableStateFlow(0f)
+    val highlightProgress: StateFlow<Float> = _highlightProgress.asStateFlow()
+    private var progressJob: kotlinx.coroutines.Job? = null
 
     fun toggleHighlight(trip: TripEntity) {
         if (_highlightOf.value == trip.id) {
@@ -187,9 +374,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             start()
         }
         _highlightOf.value = trip.id
+        progressJob = viewModelScope.launch {
+            while (true) {
+                val p = player ?: break
+                _highlightProgress.value = runCatching { p.currentPosition.toFloat() / p.duration.coerceAtLeast(1) }.getOrDefault(0f)
+                delay(150)
+            }
+        }
     }
 
     fun stopHighlight() {
+        progressJob?.cancel()
+        progressJob = null
+        _highlightProgress.value = 0f
         player?.runCatching { stop(); release() }
         player = null
         _highlightOf.value = null
@@ -200,6 +397,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(3_000), null)
 
     init {
+        // 예전 경로 커버를 쓰는 곡에 무드별 앨범 아트를 한 번만 만들어 준다
+        viewModelScope.launch { trips.backfillArt() }
+        // 급제동 횟수가 늘면 그 시각을 기억(주행 스냅샷이 오브젝트를 잠깐 흐트러뜨린다)
+        viewModelScope.launch {
+            syne.engine.state.map { it.hardBrakes }.distinctUntilChanged().collect { if (it > 0) lastHardBrakeMs = System.currentTimeMillis() }
+        }
         // 주행이 시작되면 하이라이트 재생은 멈춘다
         viewModelScope.launch {
             driving.collect { if (it) stopHighlight() }
@@ -211,7 +414,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 stack.value = buildList {
                     add(Route.Home)
                     if (albumId != null) add(Route.Album(albumId))
-                    add(Route.Track(tripId))
+                    add(Route.Track(tripId, fresh = true))
                 }
             }
         }

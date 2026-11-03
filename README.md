@@ -38,16 +38,26 @@
 출발·도착 지점을 **반경 300m로 클러스터링**해 코스 키를 만들고, 같은 코스의 주행은 같은 앨범의 Vol.1, Vol.2…로 쌓입니다. 50km 이상 주행은 '여행 앨범'으로 분류되고, 장르는 태그로 저장되어 장르별 자동 플레이리스트가 됩니다.
 **좌표는 앱 내부 DB에서만 쓰이고, 화면·로그·외부로는 코스 이름만 나갑니다.**
 
-### 4. 경로 커버
-1초 단위 주행 기록(속도 × 조향 → 진행 방향 적분)으로 경로의 '모양'만 재구성해 1024×1024 커버를 그립니다. 선 굵기 = 속도, 색 = 부드러움(코랄 → 민트), 배경 톤 = 출발 시간대. 실제 좌표를 쓰지 않아 커버에는 위치 정보가 없습니다.
+### 4. 주행마다 다른 앨범 아트
+곡마다 1024×1024 커버를 한 장씩 만듭니다. **UI는 절제되고 일관되게, 앨범 아트는 자유롭고 다채롭게** — 앱 UI(검정·흰색·파랑·금빛)와 커버는 일부러 다른 시각 언어를 씁니다.
 
-<p>
-  <img src="docs/images/cover_course_a.jpg" width="32%" alt="코스 A 커버" />
-  <img src="docs/images/cover_course_b.jpg" width="32%" alt="코스 B 커버" />
-</p>
+- 매체 18종: 필름 사진(창가·골목 불빛·지붕선·바닷가), 리소 인쇄, 잉크 드로잉, 빈티지 편집, 수채화, 유화, 컬러 필드, 초현실, 비 오는 밤 불빛, 레트로 노을, 네온 시티, 기하 팝, 안개 풍경, 고요한 수평선, 유기적 형태, 콜라주, 스트리트 그래픽, 하드 라이트
+- 무드는 '경향'(가중치)일 뿐 화풍에 묶이지 않습니다. 주행 데이터가 가중치를 움직입니다 — 밤 → 밤 불빛·네온, 부드러움 높음 → 안개·수평선·컬러 필드, 급제동·거친 주행 → 콜라주·스트리트, 정차가 잦은 도심 → 밤 불빛, 장거리 → 풍경. **같은 무드의 최근 3곡과 같은 매체는 나오지 않습니다.**
+- 경로 지도·그래프·글자·로고는 그리지 않습니다. 커버는 곡이 끝날 때 한 번만 만들어 저장하고(차량·모바일이 같은 파일), 이후 다시 그리지 않습니다.
 
-### 5. 운전 중 안전 설계
-- 주행 중(P 이외)에는 주행 화면으로 강제 전환: **주행 데이터로 그린 파동 정지 그래픽**(줄 수 = 활성 레이어, 노란 줄 밝기 = 부드러움, 굴곡 = 최근 멜로디)을 4초마다 다시 그리고, 글자는 오른쪽 아래 '코스 앨범 Vol.n · 장르' 한 줄뿐. 애니메이션·버튼·속도·진행바 없음
+파이프라인(`app/…/cover/`): `ArtDirections`(무드 경향) → `ArtBrief`(기록 → 설계서·프롬프트, `DriveFeel`) → `CoverGenerator`(기기 안 `ArtPainters` / 선택적 `RemoteCoverGenerator`) → `CoverStore`.
+**AI 이미지 생성 서버는 아직 연결되어 있지 않습니다.** 지금 모든 커버는 기기 안 페인터가 그립니다. `./gradlew -Psyne.coverServer=<URL>`로 빌드하면 곡이 끝난 뒤(기어 P 이후) 서버에 프롬프트·시드·크기만 보내고(좌표·장소 이름 없음), 실패하면 기기 아트를 그대로 둡니다. 도착 화면은 'AI 생성 중 / 실패 · 기기 아트' 상태를 그대로 표시합니다.
+
+### 5. 휴대폰으로 이어 듣기 — SYNE 모바일(`mobile/`)
+차량은 음악을 만드는 곳, 휴대폰은 완성된 앨범과 그날의 기억을 감상하는 곳입니다.
+- 차량 보관함 ▸ **휴대폰으로 보내기** → `다운로드/SYNE/SYNE-날짜.syne`(zip: manifest.json + 커버 + 하이라이트 m4a, 좌표 없음)
+- 휴대폰 SYNE ▸ **번들 파일 가져오기**(또는 파일 앱에서 .syne 열기) → 홈/보관함 · 앨범 상세 · 재생(위치 이동) · 기록/회고(1초 기록으로 만든 타임라인)
+- 곡 ID는 `trk-<시작 시각>-<차량 태그>`, 앨범 ID는 코스 키 해시 — 같은 번들을 여러 번 가져와도 중복되지 않습니다(오프라인 우선)
+- **실시간 서버 동기화는 아직 없습니다**(`RemoteSync` = 준비 중). 앱은 '번들 파일로 가져옴 / 실시간 동기화 준비 중'을 구분해 표시합니다
+
+### 6. 운전 중 안전 설계
+- 주행 중(P 이외)에는 주행 화면으로 강제 전환: 시그니처 오브젝트 **정지 그래픽**(4초마다 다시 그림) + 글자 묶음 하나(코스 · 도착 예정 · 음악 생성 단계 · 부드러움). 버튼·목록·재생 조작·애니메이션·속도 없음
+- 음악 생성 상태는 실제 엔진 단계에 대응합니다(주행 데이터 수집 중 → 음악 생성 중 → 음악 준비 완료 / 사운드 멈춤). 계산할 수 없는 진행률(%)은 표시하지 않습니다
 - 방향지시등 시 시스템 사각지대 카메라 팝업이 뜨는 **왼쪽 상단 45% × 35% 영역은 비워 둠**
 - 내비 음성 안내 재생을 감지해 음악을 자동 덕킹
 - 차량 데이터는 `checkXxxCapabilities`로 지원 여부 확인 후 사용, 실패 시 Replay로 자동 전환
@@ -68,24 +78,29 @@
 
 ## 기술 스택
 
-- **Kotlin**, Jetpack **Compose**(Material 3, 디자인 토큰 `ui/theme/SyneTheme.kt`), Coroutines/Flow — minSdk 28, targetSdk 35, JDK 17, AGP 8.13
+- **Kotlin**, Jetpack **Compose**(Material 3, 공통 디자인 시스템 `core/design` — Pretendard, 차량/모바일 글자·간격 스케일), Coroutines/Flow — minSdk 28, targetSdk 35, JDK 17, AGP 8.13
 - **Pleos Connect SDK**: Vehicle 2.3.2(조향·브레이크·방향지시등), NaviHelper 3.0.5(남은 시간·목적지·제한속도·현재 위치)
 - **AAOS CarPropertyManager**: 속도(PERF_VEHICLE_SPEED), 기어(GEAR_SELECTION)
 - **오디오**: AudioTrack float 스트림 실시간 합성(웨이브테이블·polyBLEP 오실레이터, TPT SVF 필터), 포그라운드 서비스, MediaCodec AAC 인코딩
-- **저장**: Room(+KSP, AutoMigration), Canvas 커버 렌더링
-- **테스트**: JUnit — 편성 규칙, 급제동/부드러움 판정, 곡 구조, 코스 클러스터링, 엔진 전체 오프라인 렌더 (33개)
+- **저장**: Room(+KSP, AutoMigration), 무드별 앨범 아트(Canvas 페인터 + 선택적 생성 서버)
+- **테스트**: JUnit — 편성 규칙, 급제동/부드러움 판정, 곡 구조, 코스 클러스터링, 엔진 전체 오프라인 렌더, 앨범 아트 디렉션(반복 방지·데이터 반영), 번들 형식·경로 탈출 방어·타임라인 (44개)
 
 ## 구조
 
 ```
+app/       차량 앱(Pleos Connect)
+core/      차량·모바일 공통 — design/(토큰·Pretendard·컴포넌트) · art/(SignatureObject) · share/(앨범 번들·타임라인·동기화 인터페이스)
+mobile/    모바일 컴패니언 앱(ai.syne.mobile) — 번들 가져오기 · 보관함 · 앨범 상세 · 재생 · 기록/회고
+
+app/src/main/java/ai/syne/app/
 signals/   VehicleSignals 인터페이스 ← RealSignals(SDK·CarProperty) / ReplaySignals(assets JSON)
            SignalHub: 실차 우선, 실패 시 Replay 자동 전환
 engine/    DriveState(가감속·급제동·부드러움) → SongPlanner(곡 구조) → Arranger(편성)
            → Renderer(시퀀서·믹서) → SoundEngine(AudioTrack 오디오 스레드) → TripRecorder
 library/   Room: Trip · 1초 샘플 · 멜로디 노트 · Place(300m 클러스터) · Album(코스) · Tag(장르)
-cover/     CoverRenderer: 1초 샘플 → 경로 형태 → PNG
+cover/     ArtDirections · ArtBrief · ArtPainters · CoverPipeline: 주행마다 다른 앨범 아트 생성·저장
 service/   PlaybackService: 포그라운드 재생, 오디오 포커스·내비 안내 덕킹
-ui/        정차 화면(홈·보관함·앨범·트랙) / 주행 화면 / 개발자 메뉴(디버그)
+ui/        01 홈(장르·목적지·시작) → 02 주행 중 → 03 주행 완료(앨범·기록·하이라이트) → 04 보관함 / 개발자 메뉴·아트 랩
 tools/     gen_trip_demo.py: 데모 주행(코스 A·B) 생성기
 design/    React 디자인 시안(앱 빌드와 무관)
 ```
@@ -130,21 +145,21 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 서드파티 구성요소
 
-서드파티 바이너리·오디오·이미지는 포함되어 있지 않습니다(폰트 2종만 OFL로 번들). 드럼을 포함한 모든 소리는 코드로 합성하고, 커버·파동 그래픽·아이콘도 직접 그립니다. 한글은 차량 시스템 기본 폰트를 씁니다.
+서드파티 바이너리·오디오·이미지는 포함되어 있지 않습니다(폰트 Pretendard만 OFL로 번들). 드럼을 포함한 모든 소리는 코드로 합성하고, 커버·시그니처 오브젝트·아이콘도 직접 그립니다.
 
 | 구성요소 | 포함 방식 | 라이선스 |
 |---|---|---|
 | Pleos Vehicle / NaviHelper SDK | 빌드 시 Maven 다운로드(미포함) | Pleos 이용 조건 |
 | AndroidX, Jetpack Compose, Room, Kotlin Coroutines | 빌드 시 Maven 다운로드 | Apache-2.0 |
 | Gradle Wrapper (`gradle/wrapper/gradle-wrapper.jar`) | 포함 | Apache-2.0 |
-| 앱 폰트 Manrope · DM Mono (`res/font`) | 포함(전문: `assets/licenses/`) | SIL OFL 1.1 |
+| 앱 폰트 Pretendard (`core/res/font`, Regular·Medium·SemiBold·Bold) | 포함(전문: `core/…/assets/licenses/OFL-Pretendard.txt`) | SIL OFL 1.1 |
 | `design/` 시안의 Google Fonts(DM Mono·Manrope·Noto Sans KR) | URL 참조(미포함) | SIL OFL 1.1 |
 | `design/` 시안의 React · lucide-react 아이콘 | import 참조(미포함) | MIT · ISC |
 
 `assets/drums/*.wav`를 넣으면 합성 드럼 대신 사용합니다(넣을 경우 CC0 등 재배포 가능한 샘플만).
 
 ## 로드맵
-- P1: 멜로디 노트 로그 → 서버(MusicGen-melody)로 장르별 1분 완성곡, 경로 스케치 기반 AI 커버(정차 후에만 호출, 정규화된 경로 형태만 전송)
+- P1: 멜로디 노트 로그 → 서버(MusicGen-melody)로 장르별 1분 완성곡, 무드별 AI 앨범 아트 서버(`-Psyne.coverServer`, 정차 후에만 호출, 프롬프트만 전송)
 - 장르 팩 추가(City Pop · Ambient), 내비 회전 안내 기반 곡 전환
 
 ## License

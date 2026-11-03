@@ -9,7 +9,9 @@ import ai.syne.app.ui.screens.DrivingScreen
 import ai.syne.app.ui.screens.HomeScreen
 import ai.syne.app.ui.screens.LibraryScreen
 import ai.syne.app.ui.screens.TrackScreen
-import ai.syne.app.ui.theme.SyneTheme
+import ai.syne.core.design.SyneDesign
+import ai.syne.core.design.SyneDims
+import ai.syne.core.design.SyneType
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -38,7 +40,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            SyneTheme { SyneRoot(vm, debugVm) }
+            SyneDesign(SyneType.Car, SyneDims.Car) { SyneRoot(vm, debugVm) }
         }
 
         val missing = RUNTIME_PERMISSIONS.filter {
@@ -85,7 +87,8 @@ private fun SyneRoot(vm: MainViewModel, debugVm: DebugViewModel) {
         Route.Home -> HomeScreen(vm)
         Route.Library -> LibraryScreen(vm)
         is Route.Album -> AlbumScreen(vm, r.id)
-        is Route.Track -> TrackScreen(vm, r.id)
-        Route.Debug -> DebugScreen(debugVm, onClose = { vm.pop() })
+        is Route.Track -> TrackScreen(vm, r.id, r.fresh)
+        Route.Debug -> DebugScreen(debugVm, onClose = { vm.pop() }, onArtLab = { vm.push(Route.ArtLab) })
+        Route.ArtLab -> ai.syne.app.ui.screens.ArtLabScreen(onBack = { vm.pop() })
     }
 }

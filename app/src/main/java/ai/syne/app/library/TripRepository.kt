@@ -1,11 +1,22 @@
 package ai.syne.app.library
 
 import ai.syne.app.SyneLog
-import ai.syne.app.cover.CoverRenderer
+import ai.syne.app.cover.ArtBrief
+import ai.syne.app.cover.CoverPipeline
+import ai.syne.app.cover.DriveFeel
+import ai.syne.core.share.AlbumBundle
+import ai.syne.core.share.BundleManifest
+import ai.syne.core.share.SampleLite
+import ai.syne.core.share.SharedTrack
+import ai.syne.core.share.Timeline
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import java.io.OutputStream
 import ai.syne.app.engine.TripResult
 import ai.syne.app.signals.GeoFix
 import android.content.Context
-import android.graphics.Bitmap
 import android.os.Process
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +26,12 @@ import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
+/** 곡의 결과물(커버·하이라이트) 상태 — 도착 화면이 실제 진행에 맞춰 보여 준다 */
+enum class MediaState { PENDING, READY, FAILED, NONE }
+
+/** 앨범 아트가 어디서 왔는가: 기기 안 페인터 / 서버 AI 생성 중 / AI 완료 / AI 실패(기기 아트 유지) */
+enum class ArtState { LOCAL, AI_PENDING, AI_DONE, AI_FAILED }
+
 class TripRepository(private val context: Context, private val db: SyneDatabase) {
 
     private companion object {
@@ -22,6 +39,24 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
     }
 
     private val dao get() = db.trips()
+    private val covers = CoverPipeline(context)
+
+    /** 이번 실행 중 만들고 있는 하이라이트 상태(앱을 다시 켜면 DB 값으로 판단) */
+    private val _highlight = MutableStateFlow<Map<Long, MediaState>>(emptyMap())
+    private val _art = MutableStateFlow<Map<Long, ArtState>>(emptyMap())
+    val artRemoteConfigured: Boolean get() = covers.hasRemote
+
+    fun highlightState(trip: TripEntity): Flow<MediaState> = _highlight.map { m ->
+        m[trip.id] ?: if (trip.highlightPath != null && file(trip.highlightPath) != null) MediaState.READY else MediaState.NONE
+    }
+
+    fun artState(tripId: Long): Flow<ArtState> = _art.map { it[tripId] ?: ArtState.LOCAL }
+
+    /** 기기마다 고정된 짧은 태그(번들 uid가 기기 사이에서 겹치지 않게) */
+    private val deviceTag: String by lazy {
+        val prefs = context.getSharedPreferences("syne", Context.MODE_PRIVATE)
+        prefs.getString("device_tag", null) ?: java.util.UUID.randomUUID().toString().take(6).also { prefs.edit().putString("device_tag", it).apply() }
+    }
 
     /**
      * 한 곡 결과 저장: 커버 PNG → DB(코스 분류·앨범·Vol.n) → [onInserted] → 하이라이트 AAC → DB 갱신.
@@ -31,15 +66,15 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
     suspend fun save(result: TripResult, onInserted: (tripId: Long) -> Unit = {}): Long = withContext(Dispatchers.IO) {
         val stamp = result.startedAtMs
 
-        val coverRel = "covers/trip_$stamp.png"
-        val coverOk = runCatching {
-            val hour = Calendar.getInstance().apply { timeInMillis = stamp }.get(Calendar.HOUR_OF_DAY)
-            val bmp = CoverRenderer.render(result.samples, hour, seed = stamp)
-            File(context.filesDir, coverRel).apply { parentFile?.mkdirs() }.outputStream().use {
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
-            }
-            bmp.recycle()
-        }.onFailure { SyneLog.e("cover render failed", it) }.isSuccess
+        // 무드별 앨범 아트: 기기 안에서 먼저 그려 도착 화면에 바로 보이게 한다(서버 생성은 아래에서 뒤이어)
+        val brief = ArtBrief.from(
+            result.genre, stamp, result.songSec, result.avgSmoothness, result.hardBrakes,
+            result.notes.map { it.pitch }, dao.countGenreBefore(result.genre, stamp),
+            recent = dao.recentArtTags(result.genre, 3).map { it.removePrefix("art2:") },
+            drive = DriveFeel.of(result.samples.map { it.speedKmh }),
+        )
+        val coverRel = runCatching { covers.create(brief, stamp, allowRemote = false) }
+            .onFailure { SyneLog.e("cover render failed", it) }.getOrNull()
 
         val id = db.withTransaction {
             val course = assignAlbum(result)
@@ -60,7 +95,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                     albumId = course.albumId,
                     volume = course.volume,
                     routeDistanceM = course.routeDistanceM,
-                    coverPath = if (coverOk) coverRel else null,
+                    coverPath = coverRel,
                 ),
             )
             dao.insertSamples(
@@ -74,10 +109,13 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                     TagEntity(tripId, "genre:${result.genre}"),
                     TagEntity(tripId, "kind:${course.kind.lowercase()}"),
                     TagEntity(tripId, "source:${result.source.lowercase()}"),
+                    TagEntity(tripId, "art2:${brief.medium.id}"),
                 ),
             )
             tripId
         }
+        _highlight.update { it + (id to MediaState.PENDING) }
+        if (covers.hasRemote) _art.update { it + (id to ArtState.AI_PENDING) }
         onInserted(id)
 
         // 도착 화면(커버·제목)이 먼저 그려지도록 잠깐 양보한 뒤, 낮은 우선순위로 인코딩
@@ -92,10 +130,48 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                 Process.setThreadPriority(prev)
             }
             dao.updateHighlight(id, hlRel)
-        }.onFailure { SyneLog.e("highlight AAC encode failed", it) }
+            _highlight.update { it + (id to MediaState.READY) }
+        }.onFailure {
+            SyneLog.e("highlight AAC encode failed", it)
+            _highlight.update { m -> m + (id to MediaState.FAILED) }
+        }
+
+        // 서버 AI 커버(설정돼 있을 때만, 곡이 끝난 뒤=P 이후). 실패하면 기기 커버를 그대로 둔다
+        if (covers.hasRemote) {
+            val ok = runCatching { covers.createRemote(brief, stamp)?.let { dao.updateCover(id, it) } != null }.getOrDefault(false)
+            if (ok) dao.insertTags(listOf(TagEntity(id, "artsrc:ai")))
+            _art.update { it + (id to if (ok) ArtState.AI_DONE else ArtState.AI_FAILED) }
+        }
 
         logSummary(id)
         id
+    }
+
+    /**
+     * 예전 경로 커버를 쓰는 곡에 무드별 앨범 아트를 한 번만 만들어 준다(이미 'art2:' 태그가 있으면 건너뜀. 아트 규칙이 바뀌면 태그 버전을 올려 한 번만 다시 그린다).
+     * 기기 안 페인터만 쓴다 — 서버 호출 없음. 보관함을 열 때마다 다시 그리지 않는다.
+     */
+    suspend fun backfillArt() = withContext(Dispatchers.IO) {
+        val todo = dao.tripsWithoutArt()
+        if (todo.isEmpty()) return@withContext
+        SyneLog.i("앨범 아트 만들기: ${todo.size}곡")
+        val prev = Process.getThreadPriority(Process.myTid())
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        try {
+            for (t in todo) runCatching {
+                val brief = ArtBrief.from(
+                    t.genre, t.startedAt, t.songSec, t.avgSmoothness, t.hardBrakes,
+                    dao.notePitches(t.id), dao.countGenreBefore(t.genre, t.startedAt),
+                )
+                val rel = covers.create(brief, t.startedAt, allowRemote = false)
+                val old = t.coverPath
+                dao.updateCover(t.id, rel)
+                dao.insertTags(listOf(TagEntity(t.id, "art2:${brief.medium.id}")))
+                if (old != null && old != rel && old.startsWith("covers/")) File(context.filesDir, old).delete()
+            }.onFailure { SyneLog.e("backfill art failed #${t.id}", it) }
+        } finally {
+            Process.setThreadPriority(prev)
+        }
     }
 
     private class CourseAssignment(val albumId: Long, val volume: Int, val kind: String, val routeDistanceM: Int)
@@ -178,13 +254,18 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
     }
 
     /** 트랙의 파동: 멜로디 노트 굴곡 + 가장 많았던 레이어 수 + 평균 부드러움 */
-    suspend fun trackWave(id: Long): ai.syne.app.ui.WaveData? = withContext(Dispatchers.IO) {
+    /** 저장된 장소 이름(자주 간 순) + 내부용 목적지 참조. 좌표는 화면에 나가지 않는다 */
+    suspend fun placeNames(): List<Pair<String, ai.syne.app.signals.DestinationRef>> = withContext(Dispatchers.IO) {
+        dao.places().sortedByDescending { it.visits }.map { it.name to ai.syne.app.signals.DestinationRef(it.name, it.lat, it.lon, null) }
+    }
+
+    suspend fun trackWave(id: Long): ai.syne.core.art.WaveData? = withContext(Dispatchers.IO) {
         val t = dao.trip(id) ?: return@withContext null
         val pitches = dao.notePitches(id)
         val step = (pitches.size / 12).coerceAtLeast(1)
         val notes = pitches.filterIndexed { i, _ -> i % step == 0 }.take(12)
         val lines = dao.layerMasks(id).maxOfOrNull { Integer.bitCount(it) } ?: 4
-        ai.syne.app.ui.WaveData(lines, t.avgSmoothness.toInt(), notes)
+        ai.syne.core.art.WaveData(lines, t.avgSmoothness.toInt(), notes)
     }
 
     fun trackRows(genre: String?) = dao.trackRows(genre)
@@ -198,4 +279,41 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
     fun playlistCount(genre: String) = dao.countByTag("genre:$genre")
 
     fun file(rel: String?): File? = rel?.let { File(context.filesDir, it) }?.takeIf { it.exists() }
+
+    /** 1초 기록의 속도를 적분한 실제 주행 거리(m) */
+    suspend fun drivenMeters(id: Long): Int = withContext(Dispatchers.IO) {
+        dao.samplesLite(id).sumOf { it.speedKmh / 3.6 }.toInt()
+    }
+
+    /**
+     * 휴대폰으로 보낼 번들(.syne) 쓰기 — 보관함의 모든 곡(커버·하이라이트·기록·타임라인). 좌표는 넣지 않는다.
+     * @return 담은 곡 수
+     */
+    suspend fun exportBundle(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        val files = LinkedHashMap<String, File>()
+        val tracks = dao.allTrips().mapNotNull { t ->
+            val album = t.albumId?.let { dao.album(it) } ?: return@mapNotNull null
+            val uid = "trk-${t.startedAt}-$deviceTag"
+            val samples = dao.samplesLite(t.id)
+            val tags = dao.tags(t.id)
+            val pitches = dao.notePitches(t.id)
+            val step = (pitches.size / 64).coerceAtLeast(1)
+            val cover = file(t.coverPath)?.also { files["covers/$uid.jpg"] = it }
+            val audio = file(t.highlightPath)?.also { files["audio/$uid.m4a"] = it }
+            SharedTrack(
+                uid = uid, albumUid = "alb-" + Integer.toHexString(album.courseKey.hashCode()), albumName = album.name, albumKind = album.kind,
+                volume = t.volume, genre = t.genre, startedAt = t.startedAt, endedAt = t.endedAt, songSec = t.songSec,
+                distanceM = samples.sumOf { it.speedKmh / 3.6 }.toInt(), smoothness = t.avgSmoothness.toInt(), hardBrakes = t.hardBrakes,
+                completed = t.completed,
+                artMedium = tags.firstOrNull { it.startsWith("art2:") }?.removePrefix("art2:"),
+                artSource = if ("artsrc:ai" in tags) "ai" else "local",
+                notes = pitches.filterIndexed { i, _ -> i % step == 0 }.take(64),
+                timeline = Timeline.build(samples.map { SampleLite(it.tSec, it.speedKmh, it.section) }, t.songSec),
+                tags = tags.filter { it.startsWith("genre:") || it.startsWith("kind:") || it.startsWith("art2:") },
+                coverFile = cover?.let { "covers/$uid.jpg" }, audioFile = audio?.let { "audio/$uid.m4a" }, audioSec = audio?.let { 30f },
+            )
+        }
+        AlbumBundle.write(out, BundleManifest(BundleManifest.SCHEMA, System.currentTimeMillis(), "car:$deviceTag", tracks), files)
+        tracks.size
+    }
 }
