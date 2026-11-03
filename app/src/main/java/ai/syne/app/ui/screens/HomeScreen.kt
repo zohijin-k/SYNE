@@ -119,7 +119,8 @@ fun HomeScreen(vm: MainViewModel) {
                 Text("장르", style = t.label)
                 Spacer(Modifier.height(d.gapS))
                 GenreSelector(
-                    Genre.entries.map { g -> Choice(g.id, g.label, if (g.available) g.bpm else "준비 중", g.available) },
+                    // 사운드팩이 있는 장르만 보여 준다(준비 중 장르는 숨김)
+                    Genre.entries.filter { it.available }.map { g -> Choice(g.id, g.label, g.bpm) },
                     selected = genre.id,
                     onSelect = { id -> Genre.fromId(id)?.let(vm::selectGenre) },
                     modifier = Modifier.fillMaxWidth(),

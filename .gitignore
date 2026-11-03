@@ -39,3 +39,6 @@ server/**/secrets*
 design/node_modules/
 design/dist/
 design/.vite/
+
+# 리뷰용 캡처(로컬 전용)
+docs/review/

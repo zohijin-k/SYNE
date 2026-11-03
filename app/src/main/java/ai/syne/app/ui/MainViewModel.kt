@@ -14,7 +14,6 @@ import ai.syne.app.signals.TurnSignal
 import ai.syne.core.art.OrbitParams
 import ai.syne.core.art.WaveData
 import ai.syne.core.art.decay
-import ai.syne.core.design.StatusTone
 import ai.syne.app.signals.ReplaySignals
 import ai.syne.app.signals.SignalHub
 import ai.syne.app.syneApp
@@ -60,7 +59,8 @@ sealed interface Route {
 data class EditDraft(val tripId: Long, val title: String, val description: String, val memo: String, val tags: List<String>, val tagInput: String = "")
 
 /**
- * 주행 화면 스냅샷(4초마다 갱신, 원칙 1): 시그니처 오브젝트 정지 그래픽 + 곡 한 줄 + 도착 예정 + 부드러움.
+ * 주행 화면 스냅샷(4초마다 갱신, 원칙 1): 정지 그래픽 + 코스 이름 + "Vol.n · 장르" 뿐.
+ * 부드러움·도착 시각·생성 상태는 띄우지 않는다 — 부드러움은 소리로만 전달하고 도착 화면에서 공개한다.
  */
 data class DrivingUi(
     /** 코스 앨범 이름(예측) — 없으면 null */
@@ -69,15 +69,6 @@ data class DrivingUi(
     val volume: String?,
     val genre: String,
     val orbit: OrbitParams,
-    /** 도착 시각 "16:33" */
-    val arriveAt: String?,
-    /** 남은 시간 "2분 남음" */
-    val remain: String?,
-    val smoothness: Int,
-    /** 음악 생성 상태(실제 엔진 단계에 대응) */
-    val status: StatusTone,
-    val statusTitle: String,
-    val statusDetail: String,
 )
 
 /** 홈 목적지 입력의 추천 항목. demoCourse가 있으면 데모 주행 코스를 고른다. 좌표는 내부 전용. */
@@ -185,12 +176,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val cut = line?.lastIndexOf(" Vol.") ?: -1
         val course = if (cut > 0) line!!.substring(0, cut) else line
         val volume = if (cut > 0) line!!.substring(cut + 1) else null
-        if (!e.playing) {
-            return DrivingUi(
-                course, volume, genre, OrbitParams.from(WaveData.Calm), null, null, 100,
-                StatusTone.Error, "사운드가 멈춰 있어요", "정차한 뒤 홈에서 다시 시작할 수 있어요",
-            )
-        }
+        if (!e.playing) return DrivingUi(course, volume, genre, OrbitParams.from(WaveData.Calm))
         val sinceBrake = (System.currentTimeMillis() - lastHardBrakeMs) / 1000f
         // 에너지 = 편성(레이어 수·멜로디 음색). 속도는 직접 넣지 않는다 — 제한속도 초과 시 편성이 이미 막혀 있다(원칙 2)
         val toneLevel = e.melodyTone?.ordinal?.plus(1) ?: 0
@@ -198,7 +184,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val orbit = OrbitParams(
             rings = (e.layers.size + 1).coerceIn(3, 7),
             energy = energy,
-            harmony = e.smoothness / 100f,
+            // 부드러움은 화면에 드러내지 않는다(소리로만): 하모니는 고정값
+            harmony = 0.9f,
             notes = e.recentNotes,
             steer = (sig.steeringDeg.value / 90f).coerceIn(-1f, 1f),
             disruption = if (e.tapeStop) 1f else decay(sinceBrake, 3f).let { if (it < 0.05f) 0f else it },
@@ -206,20 +193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             worn = e.overLimit,
             resolve = when (e.section) { Section.FINALE -> 0.45f; Section.ENDING, Section.END -> 1f; else -> 0f },
         )
-        val r = sig.remainSec.value
-        val arriveAt = r?.let { java.text.SimpleDateFormat("HH:mm", java.util.Locale.KOREA).format(java.util.Date(System.currentTimeMillis() + it * 1000L)) }
-        val remain = r?.let { "${(it + 59) / 60}분 남음" }
-        val g = syne.genre.value
-        val moving = sig.speedKmh.value > 1f
-        val (status, title, detail) = when {
-            e.muted -> Triple(StatusTone.Waiting, "음소거 중", "곡은 계속 만들어지고 있어요")
-            e.section == Section.ENDING || e.section == Section.END -> Triple(StatusTone.Done, "음악 준비 완료", "앨범으로 저장하는 중이에요")
-            e.section == Section.INTRO && !moving && e.bar < 4 -> Triple(StatusTone.Waiting, "주행 데이터 수집 중", "출발하면 리듬과 선율이 더해져요")
-            e.section == Section.INTRO -> Triple(StatusTone.Active, "주행 데이터 수집 중", "속도와 조향으로 첫 선율을 고르는 중")
-            e.ducked -> Triple(StatusTone.Active, "음악 생성 중", "길 안내 중이라 소리를 잠시 낮췄어요")
-            else -> Triple(StatusTone.Active, "음악 생성 중", "${g.label} · ${g.bpm} · 악기 ${e.layers.size}겹")
-        }
-        return DrivingUi(course, volume, genre, orbit, arriveAt, remain, e.smoothness, status, title, detail)
+        return DrivingUi(course, volume, genre, orbit)
     }
 
     // ---------- 장르 · 재생 ----------
