@@ -566,8 +566,11 @@ internal class Crusher(sampleRate: Int, targetRate: Int = 7_000, bits: Int = 6) 
  *  - 새 음(slide=false): 1옥타브 위에서 목표 음으로 떨어지는 '붐'(약 40ms) + 3ms 어택
  *  - 슬라이드(slide=true, 앞 음이 아직 울릴 때): 현재 음높이에서 목표로 미끄러진다(로그 주파수, 약 70ms)
  * 길게 울리고(시상수 [decaySec]) 다음 음이 오면 같은 보이스가 이어받아 겹침·클릭이 없다.
+ * [drive]: 포화 세기. 1.35 = 서브가 주인공, 3 이상 = 배음이 거칠게 살아나는 공격적인 808(작은 스피커에서도 들린다).
  */
-internal class Bass808Voice(private val sr: Int, private val decaySec: Float = 0.55f) {
+internal class Bass808Voice(private val sr: Int, private val decaySec: Float = 0.55f, private val drive: Float = 1.35f) {
+    /** 드라이브를 올려도 최대 크기가 비슷하도록 맞추는 출력 배율 */
+    private val outGain = 0.81f / softClip(drive)
     var active = false
         private set
     private val pan = Pan().also { it.set(0f) }
@@ -633,8 +636,9 @@ internal class Bass808Voice(private val sr: Int, private val decaySec: Float = 0
             val hz = Math.exp(logHz.toDouble()) * (1.0 + drop)
             phase += hz / sr
             if (phase >= 1.0) phase -= 1.0
-            // 서브 강조: 포화는 약하게(기음이 주인공), 배음은 작은 스피커에서 들리게 할 만큼만
-            val v = softClip(kotlin.math.sin(2 * Math.PI * phase).toFloat() * env * 1.35f) * 0.9f
+            // 포화: 약하면 기음이 주인공, 세면(힙합) 사각파에 가까워져 배음이 거칠게 선다. 살짝 비대칭(짝수 배음)
+            val x = kotlin.math.sin(2 * Math.PI * phase).toFloat() * env
+            val v = softClip(drive * (x + 0.12f * (x * x - 0.5f * env * env))) * outGain // x² 평균을 빼서 DC 없이
             outL[i] += v * pan.l
             outR[i] += v * pan.r
         }

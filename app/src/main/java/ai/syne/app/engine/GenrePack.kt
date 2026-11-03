@@ -5,7 +5,7 @@ internal enum class Harmony {
     /** Lo-fi: 마디 내내 깔리는 pad(+RICH 7th·9th) + 로즈 컴핑(트레몰로) */
     PAD_RHODES,
 
-    /** Hip-hop: 길게 깔리는 pad 없음 — 어두운 벨/피아노 짧은 스탭(keys) + 현악 스탭 마디당 1~2회(pad 버스 자리) */
+    /** Hip-hop: 길게 깔리는 pad 없음 — 신스 브라스 스탭 훅(keys 버스, 2마디 리프) + 현악 스탭 마디당 1~2회(pad 버스 자리) */
     STABS,
 }
 
@@ -60,6 +60,12 @@ internal enum class GenrePack(
      * false(Lo-fi)면 패드가 깔리고 출발 즉시 킥으로 재시작.
      */
     val beatDrop: Boolean = false,
+    /** 리버브 피드백(방 크기). 힙합은 짧은 룸 */
+    val roomFeedback: Float = 0.935f,
+    /** 킥 사이드체인: 킥마다 다른 레이어를 이만큼 덕킹(0 = 없음) */
+    val duckDepth: Float = 0f,
+    /** 808 포화(드라이브) */
+    val bassDrive: Float = 1.35f,
 ) {
     /** Lo-fi: 84 BPM, 스윙 56%, 사인 베이스, pad+로즈, 크랙클·워블·하이컷, 과속 = 낡음 */
     LOFI(
@@ -69,14 +75,21 @@ internal enum class GenrePack(
         busCutHz = floatArrayOf(1_800f, 1_400f, 0f, 3_500f, 5_000f, 3_000f, 0f, 0f),
     ),
 
-    /** Hip-hop(붐뱁): 89 BPM, 스윙 58%, 808 글라이드, 벨/피아노·현악 스탭, 텍스처 없음(밝고 선명), 과속 = 깨짐, 비트 드롭 */
+    /**
+     * Hip-hop: 96 BPM 정박(스윙 0%) — 빡세고 신나게. 짧고 단단한 킥 + 크게 겹친 스네어·클랩, 16분 하이햇 상시 + 마디 끝 롤,
+     * 공격적으로 포화시킨 808 글라이드, 킥 사이드체인 펌핑, 신스 브라스 훅(2마디 리프) + 4마디마다 크래시, 짧은 룸.
+     * 텍스처 없음(밝고 선명), 과속 = 깨짐, 비트 드롭. 템포 상한 100(원칙 2: 템포로 흥분을 부추기지 않는다).
+     */
     HIPHOP(
-        "hiphop", 89, 0.16, Harmony.STABS,
+        "hiphop", 96, 0.0, Harmony.STABS,
         Texture(crackle = 0f, wobble = 0f, hiCutHz = null), OverLimitFx.CRUSH, MelodyVoice.SYNTH_BELL, bass808 = true,
-        //                    strings bass  drums keys  melody rich  accent state(벨 루프)
-        busScale = floatArrayOf(0.75f, 1.9f, 1.15f, 0.8f, 1.05f, 0.8f, 1f, 1f),
-        busCutHz = floatArrayOf(7_000f, 900f, 0f, 6_000f, 10_000f, 7_000f, 0f, 800f),
+        //                    strings bass  drums keys(브라스 훅) melody rich  accent state(벨 루프)
+        busScale = floatArrayOf(0.6f, 1.9f, 1.3f, 0.85f, 1.0f, 0.7f, 1f, 1f),
+        busCutHz = floatArrayOf(7_000f, 1_400f, 0f, 6_500f, 10_000f, 7_000f, 0f, 800f),
         beatDrop = true,
+        roomFeedback = 0.8f,
+        duckDepth = 0.55f,
+        bassDrive = 3.2f,
     ),
     ;
 
@@ -86,6 +99,9 @@ internal enum class GenrePack(
     fun samplesPerStep(sampleRate: Int): Double = sampleRate * 60.0 / bpm / MusicTheory.STEPS_PER_BEAT
 
     companion object {
+        /** 원칙 2: 어떤 장르도 이 템포를 넘지 않는다 */
+        const val MAX_BPM = 100
+
         fun of(genreId: String?): GenrePack = entries.firstOrNull { it.id == genreId } ?: LOFI
     }
 }

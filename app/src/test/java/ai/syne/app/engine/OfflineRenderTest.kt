@@ -185,10 +185,10 @@ class OfflineRenderTest {
 
     // ---------------- 힙합 팩 ----------------
 
-    @Test fun `힙합 - 마디 길이는 89BPM으로 고정, 속도와 무관`() {
+    @Test fun `힙합 - 마디 길이는 96BPM으로 고정, 속도와 무관`() {
         render("hiphop_tempo", 30f, pack = GenrePack.HIPHOP, drive = cruiseThen(18f) { t -> Frame(if (t < 6f) 80f else 20f, false) })
         val bars = barStarts.zipWithNext { a, b -> (b - a).toDouble() / sr }
-        val expected = 4 * 60.0 / 89
+        val expected = 4 * 60.0 / GenrePack.HIPHOP.bpm
         println("hiphop bars: n=%d, %.4f..%.4f s (expected %.4f)".format(bars.size, bars.min(), bars.max(), expected))
         assertTrue(bars.size >= 8)
         bars.forEach { assertTrue("bar=$it", abs(it - expected) < 1.0 / sr * block + 1e-3) }
@@ -253,7 +253,7 @@ class OfflineRenderTest {
         val goSec = 5f + 5f / 50f * 7f
         val firstAfterGo = barStarts.map { it.toFloat() / sr }.first { it > goSec }
         val dropSec = barStarts.map { it.toFloat() / sr }.first { it > firstAfterGo } // 다음 마디 4박 심벌 → 그다음 첫 박
-            .let { candidate -> if (firstAfterGo - goSec > 4 * 60f / 89 / 4 * 4 * 0.25f + 0.02f) firstAfterGo else candidate }
+            .let { candidate -> if (firstAfterGo - goSec > 4 * 60f / GenrePack.HIPHOP.bpm / 4 * 4 * 0.25f + 0.02f) firstAfterGo else candidate }
         val introRms = rmsDb(x, 0.5f, 5f)
         val introLf = lfDb(x, 0.5f, 5f)
         val dropLf = lfDb(x, dropSec + 0.05f, dropSec + 2.5f)
@@ -275,7 +275,7 @@ class OfflineRenderTest {
         val maxAbs = (from until finishedAt * 2).maxOf { abs(x[it]) }
         val endSec = finishedAt.toFloat() / sr
         // 마지막 엔딩 마디 = 꼬리(2초 + 0.5초) 바로 앞 한 마디. 그 첫 박에 808 한 방
-        val lastBarStart = endSec - 2.5f - 4 * 60f / 89
+        val lastBarStart = endSec - 2.5f - 4 * 60f / GenrePack.HIPHOP.bpm
         val boom = lfDb(x, lastBarStart, lastBarStart + 0.6f)
         val before = lfDb(x, lastBarStart - 1.2f, lastBarStart - 0.1f)
         println("hiphop ending: finished %.2fs, last bar LF before=%.1f 808=%.1f dB, max |x| last 0.5s=%.6f".format(endSec, before, boom, maxAbs))

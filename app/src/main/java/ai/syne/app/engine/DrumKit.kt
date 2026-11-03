@@ -13,7 +13,7 @@ import kotlin.random.Random
  * 드럼 샘플 3종(kick·snare·hat) + 방향지시등용 오픈햇.
  * assets/drums/{kick,snare,hat,openhat}.wav (CC0 권장, 16bit PCM 또는 32bit float)가 있으면 그것을,
  * 없으면 합성한 샘플을 쓴다. 엔진 시작 시 1회 준비하고 렌더 루프에서는 읽기만 한다.
- * 힙합(붐뱁)은 assets/drums/hiphop/ 를 먼저 보고, 없으면 묵직한 킥·크랙 있는 스네어를 합성한다.
+ * 힙합은 assets/drums/hiphop/ 를 먼저 보고, 없으면 짧고 단단한 펀치 킥·크게 터지는 스네어·클랩·크래시를 합성한다.
  */
 internal class DrumKit(
     val kick: FloatArray,
@@ -22,6 +22,8 @@ internal class DrumKit(
     val openHat: FloatArray,
     /** 스네어에 겹치는 클랩(힙합). 비어 있으면 겹치지 않는다 */
     val clap: FloatArray = FloatArray(0),
+    /** 4마디마다 치는 크래시(힙합). 비어 있으면 치지 않는다 */
+    val crash: FloatArray = FloatArray(0),
 ) {
 
     /** 리버스 심벌(라이저) — 테이프 스톱 뒤 재시작 직전 1박. 길이는 엔진이 박 길이로 만든다. */
@@ -44,6 +46,7 @@ internal class DrumKit(
                 hat = pick("hat") { base.hat },
                 openHat = pick("openhat") { base.openHat },
                 clap = if (base.clap.isEmpty()) base.clap else pick("clap") { base.clap },
+                crash = if (base.crash.isEmpty()) base.crash else pick("crash") { base.crash },
             )
         }
 
@@ -51,8 +54,8 @@ internal class DrumKit(
         fun synth(sampleRate: Int, pack: GenrePack = GenrePack.LOFI) = when (pack) {
             GenrePack.LOFI -> DrumKit(synthKick(sampleRate), synthSnare(sampleRate), synthHat(sampleRate, 0.05f), synthHat(sampleRate, 0.28f))
             GenrePack.HIPHOP -> DrumKit(
-                synthBoomBapKick(sampleRate), synthBoomBapSnare(sampleRate), synthHat(sampleRate, 0.04f), synthHat(sampleRate, 0.32f),
-                clap = synthClap(sampleRate),
+                synthPunchKick(sampleRate), synthHardSnare(sampleRate), synthHat(sampleRate, 0.035f), synthHat(sampleRate, 0.32f),
+                clap = synthClap(sampleRate), crash = synthCrash(sampleRate),
             )
         }
 
@@ -79,25 +82,29 @@ internal class DrumKit(
             }
         }
 
-        /** 붐뱁 킥: 낮은 몸통(42Hz까지 내려가는 피치) + 길게 남는 저역 + 단단한 클릭, 살짝 포화 */
-        private fun synthBoomBapKick(sr: Int): FloatArray {
-            val n = (0.6f * sr).toInt()
+        /**
+         * 펀치 킥: 짧고 단단하게(0.3초). 어택 강조 = 2ms 노이즈 클릭 + 빠르게 떨어지는 피치(260→52Hz, 약 15ms)의 '탁' +
+         * 짧은 몸통. 꼬리가 짧아 808과 부딪히지 않는다. 세게 포화시켜 단단하게
+         */
+        private fun synthPunchKick(sr: Int): FloatArray {
+            val n = (0.3f * sr).toInt()
             var phase = 0.0
             val rnd = Random(3)
             return FloatArray(n) { i ->
                 val t = i.toFloat() / sr
-                val f = 42f + 140f * exp(-t * 26f)
+                val f = 52f + 210f * exp(-t * 70f)
                 phase += f / sr
-                val body = sin(2 * PI * phase).toFloat() * exp(-t * 4.6f)
-                val punch = sin(2 * PI * phase * 2).toFloat() * exp(-t * 38f) * 0.35f
-                val click = if (i < sr / 300) (rnd.nextFloat() * 2f - 1f) * 0.45f * (1f - i * 300f / sr) else 0f
-                softClip((body + punch + click) * 1.9f)
+                val body = sin(2 * PI * phase).toFloat() * exp(-t * 11f)
+                val punch = sin(2 * PI * phase * 2).toFloat() * exp(-t * 60f) * 0.5f
+                val click = if (i < sr / 500) (rnd.nextFloat() * 2f - 1f) * 0.8f * (1f - i * 500f / sr) else 0f
+                val tail = if (t > 0.26f) 1f - (t - 0.26f) / 0.04f else 1f // 끝 40ms 페이드(클릭 없음)
+                softClip((body + punch + click) * 2.6f) * tail
             }
         }
 
-        /** 붐뱁 스네어: 밝은 노이즈 크랙 + 200Hz 몸통 + 짧은 잔향 꼬리 */
-        private fun synthBoomBapSnare(sr: Int): FloatArray {
-            val n = (0.32f * sr).toInt()
+        /** 하드 스네어: 크게 터지는 밝은 노이즈 크랙 + 210Hz 몸통, 강한 포화. 잔향은 짧은 룸 리버브가 맡는다 */
+        private fun synthHardSnare(sr: Int): FloatArray {
+            val n = (0.26f * sr).toInt()
             val rnd = Random(19)
             var hp = 0f
             var prev = 0f
@@ -105,13 +112,32 @@ internal class DrumKit(
             return FloatArray(n) { i ->
                 val t = i.toFloat() / sr
                 val noise = rnd.nextFloat() * 2f - 1f
-                hp = 0.9f * (hp + noise - prev)
+                hp = 0.92f * (hp + noise - prev)
                 prev = noise
-                lp += 0.7f * (hp - lp)
-                val crack = lp * (exp(-t * 26f) * 0.95f + exp(-t * 7f) * 0.18f)
-                val body = sin(2 * PI * 200.0 * t).toFloat() * exp(-t * 28f) * 0.6f +
-                    sin(2 * PI * 330.0 * t).toFloat() * exp(-t * 40f) * 0.25f
-                softClip((crack + body) * 1.15f)
+                lp += 0.8f * (hp - lp)
+                val crack = lp * (exp(-t * 22f) * 1.1f + exp(-t * 8f) * 0.15f)
+                val body = sin(2 * PI * 210.0 * t).toFloat() * exp(-t * 30f) * 0.75f +
+                    sin(2 * PI * 340.0 * t).toFloat() * exp(-t * 45f) * 0.3f
+                softClip((crack + body) * 1.7f)
+            }
+        }
+
+        /** 크래시: 밝은 노이즈 + 금속성 링(비화성 배음 3개), 1.6초 감쇠 */
+        private fun synthCrash(sr: Int): FloatArray {
+            val n = (1.6f * sr).toInt()
+            val rnd = Random(41)
+            var hp = 0f
+            var prev = 0f
+            val ring = doubleArrayOf(3_150.0, 4_870.0, 6_920.0)
+            return FloatArray(n) { i ->
+                val t = i.toFloat() / sr
+                val noise = rnd.nextFloat() * 2f - 1f
+                hp = 0.95f * (hp + noise - prev)
+                prev = noise
+                var m = 0f
+                for (f in ring) m += sin(2 * PI * f * t).toFloat()
+                val env = exp(-t * 2.6f) * (if (t < 0.002f) t / 0.002f else 1f)
+                (hp * 0.75f + m * 0.06f) * env * (1f + 1.2f * exp(-t * 30f)) * 0.5f
             }
         }
 

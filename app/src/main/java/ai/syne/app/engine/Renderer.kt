@@ -54,7 +54,7 @@ internal class Renderer(
     private val sr: Int,
     private val kit: DrumKit,
     private val sink: RendererSink,
-    /** 장르 팩: 템포·스윙·리듬 섹션만 다르다. 멜로디·화성·곡 구조·운전 반응은 공통 */
+    /** 장르 팩: 템포·스윙·리듬 섹션·음색·믹스(사이드체인·룸)가 다르다. 선율 체계·화성·곡 구조·운전 반응 규칙은 공통 */
     val pack: GenrePack = GenrePack.LOFI,
 ) {
     companion object {
@@ -92,6 +92,11 @@ internal class Renderer(
         /** 힙합 과속 '깨짐': 비트크러시 뒤 로우패스 */
         private const val CRUSH_LP_HZ = 900f
         private const val REVERB_WET = 0.55f
+        /** 엔딩 꼬리용 긴 잔향 피드백(짧은 룸을 쓰는 장르도 엔딩은 길게) */
+        private const val LONG_ROOM = 0.935f
+        /** 사이드체인 덕킹 모양: 4ms 만에 내려가고 약 0.11초 시상수로 돌아온다 */
+        private const val DUCK_ATTACK_SEC = 0.004f
+        private const val DUCK_RELEASE_SEC = 0.11f
     }
 
     // ---------------- 제어 입력 ----------------
@@ -183,7 +188,9 @@ internal class Renderer(
     private val bellStabPatch = Patch(Patch.EP, attackSec = 0.002f, decaySec = 0.7f, sustain = 0f, releaseSec = 0.25f, fmIndex = 2.4f, fmDecaySec = 0.12f)
     private val synthPluckPatch = Patch(Patch.SAW2, attackSec = 0.002f, decaySec = 0.16f, sustain = 0f, releaseSec = 0.1f, detuneCents = 6f)
     private val bellPatch = Patch(Patch.EP, attackSec = 0.002f, decaySec = 1.1f, sustain = 0f, releaseSec = 0.4f, fmIndex = 3.2f, fmDecaySec = 0.5f)
-    private val keysPatch get() = if (pack.harmony == Harmony.PAD_RHODES) rhodesPatch else bellStabPatch
+    /** 신스 브라스 스탭(힙합 훅): 디튠 톱니 2개, 빠른 어택·짧은 감쇠로 '빰!' */
+    private val brassPatch = Patch(Patch.SAW2, attackSec = 0.006f, decaySec = 0.16f, sustain = 0.35f, releaseSec = 0.07f, detuneCents = 11f)
+    private val keysPatch get() = if (pack.harmony == Harmony.PAD_RHODES) rhodesPatch else brassPatch
 
     private val padVoices = Array(10) { SynthVoice(sr) }
     private val richVoices = Array(8) { SynthVoice(sr) }
@@ -196,7 +203,14 @@ internal class Renderer(
     private val stateDelay = StereoDelay(sr) // 1/8박 에코(최대 1초)
 
     /** 808(힙합): 글라이드 모노 보이스 하나 */
-    private val bass808 = Bass808Voice(sr)
+    private val bass808 = Bass808Voice(sr, drive = pack.bassDrive)
+
+    // 킥 사이드체인(힙합): 킥이 울리는 시각들 → 블록마다 덕킹 곡선
+    private val kickAt = LongArray(8) { Long.MAX_VALUE }
+    private var lastKickAt = Long.MIN_VALUE / 2
+    private val duck = FloatArray(BLOCK) { 1f }
+    private val duckAttack = (DUCK_ATTACK_SEC * sr).toInt()
+    private val duckRelease = 1f / (DUCK_RELEASE_SEC * sr)
 
     /** 테이프 '뒤'에 더하는 소리(무음 중에도 들려야 하는 리버스 심벌) */
     private val riser = kit.reverseCymbal(sr, beatSamples.toFloat() / sr)
@@ -217,7 +231,7 @@ internal class Renderer(
     private val sendL = FloatArray(BLOCK)
     private val sendR = FloatArray(BLOCK)
 
-    private val reverb = StereoReverb(sr)
+    private val reverb = StereoReverb(sr).also { it.feedback = pack.roomFeedback }
     private val tape = TapeDeck(sr)
     private val crackle = Crackle(sr, seed = 0x5EED).also { it.level = pack.texture.crackle }
     private val crusher = Crusher(sr)
@@ -353,6 +367,7 @@ internal class Renderer(
         }
         postL.fill(0f, 0, n)
         postR.fill(0f, 0, n)
+        val blockStart = clock
         var i = 0
         while (i < n) {
             val until = ceil(nextStepAt - clock).toInt()
@@ -366,6 +381,8 @@ internal class Renderer(
             i += len
             clock += len
         }
+
+        val ducking = pack.duckDepth > 0f && sidechainCurve(blockStart, n)
 
         // 버스 → 믹스 + 리버브 센드
         mixL.fill(0f, 0, n); mixR.fill(0f, 0, n)
@@ -387,9 +404,11 @@ internal class Renderer(
             }
             val level = BUS_LEVEL[b] * pack.busScale[b]
             val send = SEND[b]
+            // 사이드체인: 킥·808·드럼·방향지시등·상태 소리 말고 나머지(현악·브라스·멜로디·풍성함)가 킥마다 숨을 쉰다
+            val ducked = ducking && (b == B_PAD || b == B_KEYS || b == B_MELODY || b == B_RICH)
             for (k in 0 until n) {
                 g += (t - g) * busK
-                var a = g * level
+                var a = if (ducked) g * level * duck[k] else g * level
                 var al = a
                 var ar = a
                 if (b == B_KEYS && pack.harmony == Harmony.PAD_RHODES) { // 로즈 트레몰로(스테레오 오토팬)
@@ -411,6 +430,8 @@ internal class Renderer(
 
         // 리버브 (정차·엔딩에서 센드를 키워 꼬리를 길게)
         sendBoost += (sendBoostTarget - sendBoost) * (n / (1.2f * sr)).coerceAtMost(1f)
+        // 짧은 룸을 쓰는 장르(힙합)도 엔딩은 긴 꼬리로
+        reverb.feedback = if (ended || planner.section == Section.ENDING) LONG_ROOM else pack.roomFeedback
         reverb.process(sendL, sendR, mixL, mixR, n, REVERB_WET * sendBoost)
 
         hiCut?.process(mixL, mixR, 0, n)
@@ -471,6 +492,30 @@ internal class Renderer(
             lastFx = fx
             sink.onFx(fx)
         }
+    }
+
+    /** 이 블록의 덕킹 곡선을 [duck]에 채운다. 블록 안에 덕킹이 전혀 없으면 false */
+    private fun sidechainCurve(blockStart: Long, n: Int): Boolean {
+        val depth = pack.duckDepth
+        var any = false
+        for (k in 0 until n) {
+            val t = blockStart + k
+            for (j in kickAt.indices) {
+                if (kickAt[j] <= t) {
+                    lastKickAt = kickAt[j]
+                    kickAt[j] = Long.MAX_VALUE
+                }
+            }
+            val x = t - lastKickAt
+            val d = when {
+                x < 0 -> 0f
+                x < duckAttack -> x.toFloat() / duckAttack
+                else -> exp(-(x - duckAttack) * duckRelease).let { if (it < 1e-3f) 0f else it }
+            }
+            duck[k] = 1f - depth * d
+            if (d > 0f) any = true
+        }
+        return any
     }
 
     private fun busTarget(b: Int): Float {
@@ -648,6 +693,7 @@ internal class Renderer(
                 grooveOn = true
                 stopHold = false
                 restartForce = true // 이번 마디는 편성과 무관하게 드럼·808
+                if (kit.crash.isNotEmpty()) drum(kit.crash, 0.9f, pan = -0.25f)
                 SyneLog.d("BEAT DROP (bar $bar)")
             }
             if (dropArmed && s == MusicTheory.STEPS_PER_BAR - MusicTheory.STEPS_PER_BEAT && tape.mode == 0) {
@@ -677,14 +723,17 @@ internal class Renderer(
             if (s % 4 == 2) accent(kit.openHat, 0.55f, pan, 0)
         }
 
-        // 로즈 컴핑: Lo-fi는 길게 눌러 주는 화음, 힙합은 짧게 자른 '찹' 화음
+        // keys: Lo-fi는 길게 눌러 주는 로즈 화음, 힙합은 신스 브라스 스탭 훅(2마디 리프)
         if (Layer.KEYS in layers && !stopHold && groove) {
-            val (gateSteps, vel) = keysHit(s, climax)
-            if (gateSteps > 0) {
-                chord.keys.forEachIndexed { idx, midi ->
-                    alloc(keysVoices).noteOn(
-                        midi.toFloat(), vel, -0.15f + 0.1f * idx, (if (s % 2 == 1) swing else 0) + idx * 60, stepLen * gateSteps, keysPatch, clock,
-                    )
+            if (pack.harmony == Harmony.STABS) brassHook(s, stepLen, climax)
+            else {
+                val (gateSteps, vel) = keysHit(s, climax)
+                if (gateSteps > 0) {
+                    chord.keys.forEachIndexed { idx, midi ->
+                        alloc(keysVoices).noteOn(
+                            midi.toFloat(), vel, -0.15f + 0.1f * idx, (if (s % 2 == 1) swing else 0) + idx * 60, stepLen * gateSteps, keysPatch, clock,
+                        )
+                    }
                 }
             }
         }
@@ -812,14 +861,17 @@ internal class Renderer(
                 14 -> bass(root + 12, 0.5f, stepLen)
             }
             // 808은 킥을 따라 치고(새 음 = '붐'), 그 사이를 미끄러진다:
-            // 1박 루트 · 3박 엇박 루트 · 4박 엇박에서 5도로 슬라이드 · 홀수 마디 끝에서 다음 코드 루트로 슬라이드
+            // 1박 루트 · 2박 엇박 루트 · 3박 엇박 루트 · 4박에서 옥타브 위로 슬라이드 · 홀수 마디 끝에서 다음 코드 루트로 슬라이드
             GenrePack.HIPHOP -> when (s) {
                 0 -> bass(root, 1f, 0)
-                10 -> bass(root, 0.85f, 0)
-                13 -> bass(root + 7, 0.75f, 0, swing, slide = true)
+                7 -> bass(root, 0.8f, 0)
+                10 -> bass(root, 0.9f, 0)
+                12 -> if (bar % 2 == 0) bass(root + 12, 0.75f, 0, slide = true)
+                13 -> if (bar % 2 == 1) bass(root + 7, 0.75f, 0, slide = true)
+                14 -> if (bar % 2 == 0) bass(root, 0.7f, 0, slide = true)
                 15 -> if (bar % 2 == 1) {
                     val next = MusicTheory.PROGRESSION[(bar + 1) % MusicTheory.PROGRESSION.size].bassMidi
-                    bass(next, 0.7f, 0, swing, slide = true)
+                    bass(next, 0.7f, 0, slide = true)
                 }
             }
         }
@@ -839,27 +891,28 @@ internal class Renderer(
                 if (s % 2 == 0) drum(kit.hat, if (s % 4 == 0) 0.75f else 0.55f, pan = 0.15f)
                 else if (climax) drum(kit.hat, 0.3f, pan = -0.15f, delay = swing)
             }
-            // 붐뱁: 묵직한 킥(1박·3박 엇박·4박 직전), 스네어는 2·4박 정박, 고스트 스네어와 스윙 걸린 햇
+            // 하드 힙합(정박): 펀치 킥(1박 · 2박 엇박 · 3박 엇박, 홀수 마디는 4박 엇박 하나 더), 2·4박에 크게 겹친 스네어+클랩,
+            // 16분 하이햇 상시 + 매 마디 4박은 하이햇 롤, 4마디마다 첫 박 크래시
             GenrePack.HIPHOP -> {
                 when (s) {
-                    0 -> drum(kit.kick, 1f)
-                    10 -> drum(kit.kick, 0.9f)
-                    13 -> drum(kit.kick, 0.55f, delay = swing)
+                    0 -> {
+                        drum(kit.kick, 1f)
+                        if (bar % 4 == 0 && kit.crash.isNotEmpty()) drum(kit.crash, if (climax) 0.85f else 0.7f, pan = -0.25f)
+                    }
+                    7 -> drum(kit.kick, 0.8f)
+                    10 -> drum(kit.kick, 0.95f)
+                    13 -> if (bar % 2 == 1) drum(kit.kick, 0.7f)
                     4, 12 -> { // 스네어 + 클랩 레이어(클랩은 살짝 늦고 넓게)
                         drum(kit.snare, 1f)
-                        if (kit.clap.isNotEmpty()) drum(kit.clap, 0.8f, pan = 0.05f, delay = (sr * 0.004f).toInt())
+                        if (kit.clap.isNotEmpty()) drum(kit.clap, 1.1f, pan = 0.05f, delay = (sr * 0.004f).toInt())
                     }
-                    7 -> drum(kit.snare, 0.16f, pan = -0.1f, delay = swing)
-                    15 -> drum(kit.snare, 0.2f, pan = 0.1f, delay = swing)
                 }
-                // 2마디에 한 번(홀수 마디 4박) 하이햇 롤: 1/32(8타)와 셋잇단(1/24, 6타)을 번갈아
-                val roll = bar % 2 == 1 && s >= 12
-                if (roll) {
-                    if (s == 12) hatRoll(triplet = (bar / 2) % 2 == 1)
+                // 매 마디 4박 하이햇 롤: 1/32(8타)와 셋잇단(1/24, 6타)을 마디마다 번갈아. 그 밖엔 16분 햇 상시
+                if (s >= 12) {
+                    if (s == 12) hatRoll(triplet = bar % 2 == 1)
                 } else {
-                    // 8분 햇(정박 강·약), 클라이맥스엔 엇박 16분 햇이 스윙으로
-                    if (s % 2 == 0) drum(kit.hat, if (s % 4 == 0) 0.7f else 0.45f, pan = 0.2f)
-                    else if (climax) drum(kit.hat, 0.28f, pan = -0.2f, delay = swing)
+                    val vel = when { s % 4 == 0 -> 0.62f; s % 2 == 0 -> 0.46f; else -> if (climax) 0.38f else 0.3f }
+                    drum(kit.hat, vel, pan = if (s % 2 == 0) 0.2f else -0.15f)
                 }
             }
         }
@@ -903,17 +956,48 @@ internal class Renderer(
             14 -> if (climax) 2 to 0.32f else 0 to 0f
             else -> 0 to 0f
         }
-        GenrePack.HIPHOP -> when (s) { // 짧은 찹: 1박, 2박 엇박(스윙), 3박 엇박
-            0 -> 3 to 0.48f
-            7 -> 2 to 0.36f
-            11 -> 2 to 0.4f
-            15 -> if (climax) 1 to 0.3f else 0 to 0f
-            else -> 0 to 0f
+        GenrePack.HIPHOP -> 0 to 0f // 힙합 keys는 brassHook
+    }
+
+    /**
+     * 힙합 훅: 신스 브라스 스탭 2마디 리프(keys 버스). 화음은 그 마디 코드(3화음) + 맨 위 한 음이 리프 선율을 만든다.
+     * A마디: 1박 · 1박 엇박(16분 3) · 2박 엇박 · 3박 엇박 · 4박 / B마디: 1박 · 1박 2(16분 2) · 2박 엇박 · 3박(16분 9) · 3박 엇박 길게.
+     */
+    private fun brassHook(s: Int, stepLen: Int, climax: Boolean) {
+        val a = bar % 2 == 0
+        // (16분 길이, 세기, 맨 위 음: 0 = 근음 옥타브, 1 = 3음 옥타브, 2 = 5음 옥타브)
+        val hit: Triple<Int, Float, Int>? = if (a) when (s) {
+            0 -> Triple(2, 0.62f, 0)
+            3 -> Triple(1, 0.46f, 0)
+            6 -> Triple(2, 0.55f, 1)
+            10 -> Triple(1, 0.5f, 1)
+            12 -> Triple(2, 0.58f, 2)
+            14 -> if (climax) Triple(1, 0.42f, 2) else null
+            else -> null
+        } else when (s) {
+            0 -> Triple(1, 0.6f, 2)
+            2 -> Triple(1, 0.44f, 2)
+            6 -> Triple(2, 0.55f, 1)
+            9 -> Triple(1, 0.48f, 1)
+            11 -> Triple(3, 0.6f, 0)
+            else -> null
         }
+        hit ?: return
+        val (gateSteps, vel, top) = hit
+        val gate = stepLen * gateSteps
+        chord.triad.forEachIndexed { idx, midi ->
+            alloc(keysVoices).noteOn(midi.toFloat(), vel * 0.75f, -0.3f + 0.3f * idx, 0, gate, brassPatch, clock)
+        }
+        val lead = chord.triad[top.coerceAtMost(chord.triad.size - 1)] + 12
+        alloc(keysVoices).noteOn(lead.toFloat(), vel, 0.1f, 0, gate, brassPatch, clock)
     }
 
     private fun drum(sample: FloatArray, vel: Float, pan: Float = 0f, delay: Int = 0) {
         alloc(drumVoices).trigger(sample, vel, pan, delay, clock)
+        if (sample === kit.kick && pack.duckDepth > 0f) { // 사이드체인 예약
+            val j = kickAt.indices.firstOrNull { kickAt[it] == Long.MAX_VALUE } ?: kickAt.indices.minBy { kickAt[it] }
+            kickAt[j] = clock + delay
+        }
     }
 
     private fun accent(sample: FloatArray, vel: Float, pan: Float, delay: Int) {
