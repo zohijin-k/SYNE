@@ -74,7 +74,11 @@ private fun Sample(mood: String, i: Int, modifier: Modifier) {
             // 가상의 주행: 시각·길이·부드러움·노트를 바꿔 가며
             val start = 1_762_000_000_000L + i * 5L * 3_600_000L + mood.hashCode() * 1000L
             val pitches = List(48) { k -> 60 + ((k * (i + 3) + mood.length * 5) % 14) }
-            val brief = ArtBrief.from(mood, start, 90f + i * 70f, 60f + i * 7f, i % 3, pitches, moodIndex = i, recent = recentFor(mood, i))
+            // 가상 경로: 곡선이 다른 주행 6가지(조향을 사인파로)
+            val speeds = List(150) { 36f }
+            val steer = List(150) { k -> (40f + i * 25f) * kotlin.math.sin(k / (12f + i * 6f)).toFloat() + (if (i % 2 == 0) 12f else -8f) }
+            val route = ai.syne.app.cover.RouteShape.from(speeds, steer)
+            val brief = ArtBrief.from(mood, start, 90f + i * 70f, 60f + i * 7f, i % 3, pitches, moodIndex = i, recent = recentFor(mood, i), route = route)
             ProceduralCoverGenerator.generate(brief, 384).asImageBitmap()
         }
     }

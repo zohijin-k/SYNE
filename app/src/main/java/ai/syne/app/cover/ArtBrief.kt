@@ -55,6 +55,8 @@ data class ArtBrief(
     /** 같은 매체 안의 구도 번호(곡마다 바뀜) */
     val variant: Int = 0,
     val drive: DriveFeel = DriveFeel.Unknown,
+    /** 그날 경로의 모양(좌표 아님). 없으면 실루엣을 넣지 않는다 */
+    val route: RouteShape? = null,
 ) {
     private val rnd get() = Random(seed xor 0x5EED)
 
@@ -71,6 +73,7 @@ data class ArtBrief(
             append(if (calm > 0.8f) "Serene and clean. " else if (calm > 0.55f) "Gentle, slightly textured. " else "Restless, raw texture. ")
             if (tension > 0.3f || drive.surge > 0.6f) append("A hint of tension and contrast. ")
             if (drive.stopsPerKm > 2f) append("Stop-and-go city rhythm. ") else if (drive.distanceM > 5000) append("A sense of open distance. ")
+            if (route != null) append("A faint ridge line or brush flow subtly echoing the shape of the day's route, not a map. ")
             append("Original artwork, no text, no letters, no numbers, no logos, no watermark.")
         }
 
@@ -102,6 +105,7 @@ data class ArtBrief(
             moodIndex: Int,
             recent: List<String> = emptyList(),
             drive: DriveFeel = DriveFeel.Unknown,
+            route: RouteShape? = null,
         ): ArtBrief {
             val cal = Calendar.getInstance().apply { timeInMillis = startedAtMs }
             val time = when (cal.get(Calendar.HOUR_OF_DAY)) {
@@ -123,7 +127,7 @@ data class ArtBrief(
             return ArtBrief(
                 mood = mood, medium = medium, time = time, season = season,
                 density = (songSec / 600f).coerceIn(0.15f, 1f), calm = calm, tension = tension,
-                contour = contourOf(pitches, seed), seed = seed, variant = Math.floorMod(moodIndex, 1 shl 20), drive = drive,
+                contour = contourOf(pitches, seed), seed = seed, variant = Math.floorMod(moodIndex, 1 shl 20), drive = drive, route = route,
             )
         }
 

@@ -38,7 +38,8 @@ fun DrivingScreen(vm: MainViewModel) {
     val t = Syne.type
 
     BoxWithConstraints(Modifier.fillMaxSize().background(SynePalette.Bg)) {
-        SignatureObject(ui.orbit, animated = false, modifier = Modifier.fillMaxSize(), centerX = 0.55f, centerY = 0.45f, scale = 1.1f)
+        // 오른쪽 아래로: 왼쪽 상단 45%×35%(사각지대 카메라 팝업)에 걸리지 않고, 오른쪽 아래 두 줄 글자와도 겹치지 않는 자리
+        SignatureObject(ui.orbit, animated = false, modifier = Modifier.fillMaxSize(), centerX = 0.65f, centerY = 0.59f, scale = 0.86f)
 
         Column(
             Modifier.align(Alignment.BottomEnd).padding(end = d.margin, bottom = 64.dp).widthIn(max = maxWidth * 0.6f),

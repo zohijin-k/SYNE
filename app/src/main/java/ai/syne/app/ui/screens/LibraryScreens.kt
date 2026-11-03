@@ -81,6 +81,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.flowOf
@@ -128,15 +132,22 @@ fun LibraryScreen(vm: MainViewModel) {
             Spacer(Modifier.width(d.gapS))
             Text("${rows.size}곡", style = t.title.copy(color = SynePalette.TextTertiary))
             Spacer(Modifier.weight(1f))
-            SyneButton(
-                if (export is MainViewModel.ExportState.Working) "파일 만드는 중…" else "휴대폰용 파일 만들기",
-                { hideBanner = false; vm.exportToPhone() }, kind = ButtonKind.Secondary, size = ButtonSize.Compact, icon = SyneIcon.Export,
-                enabled = export !is MainViewModel.ExportState.Working,
-            )
+            // 보조 기능: 작게(테두리 없는 글자 버튼). 터치 영역은 touch 높이 그대로
+            val working = export is MainViewModel.ExportState.Working
+            Row(
+                Modifier.height(d.touch).clip(RoundedCornerShape(d.radiusS)).clickable(enabled = !working) { hideBanner = false; vm.exportToPhone() }
+                    .padding(horizontal = d.gapS),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(SyneIcon.Export, SynePalette.TextSecondary, size = d.icon * 0.7f)
+                Spacer(Modifier.width(d.gapXS))
+                Text(if (working) "파일 만드는 중…" else "휴대폰용 파일", style = t.meta)
+            }
         }
         Spacer(Modifier.height(d.gapM))
         FilterChips(
-            listOf(Choice(null, "전체"), Choice(MainViewModel.FAVORITES, "♥ 즐겨찾기")) + Genre.entries.map { Choice(it.id, it.label) },
+            // 사운드팩이 있는 장르만(준비 중 장르는 숨김)
+            listOf(Choice(null, "전체"), Choice(MainViewModel.FAVORITES, "♥ 즐겨찾기")) + Genre.entries.filter { it.available }.map { Choice(it.id, it.label) },
             selected = filter, onSelect = vm::setFilter,
         )
         // 내보내기 결과: 실제로 일어난 일(파일 저장)과 다음 할 일(옮기기·가져오기)을 그대로 말한다
@@ -384,30 +395,23 @@ fun TrackScreen(vm: MainViewModel, tripId: Long, fresh: Boolean = false) {
                 }
                 // ---------- 정보 단(커버와 같은 높이) ----------
                 Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Text("오늘의 주행이\n작품이 되었습니다.", style = t.display.copy(fontSize = t.display.fontSize * 0.72f, lineHeight = t.display.lineHeight * 0.72f))
+                    Spacer(Modifier.height(d.gapS))
                     when (hl) {
                         MediaState.PENDING -> StatusIndicator(StatusTone.Active, "음악을 저장하는 중", style = t.label)
                         MediaState.FAILED -> StatusIndicator(StatusTone.Error, "하이라이트를 만들지 못했어요 · 기록과 아트는 저장됨", style = t.label)
                         MediaState.READY -> StatusIndicator(StatusTone.Done, if (fresh) "앨범 저장 완료 · 보관함에 담겼어요" else "보관함에 저장됨", style = t.label)
                         MediaState.NONE -> StatusIndicator(StatusTone.Waiting, "하이라이트 없이 저장된 곡", style = t.label)
                     }
-                    Spacer(Modifier.height(d.gapS))
-                    Text(
-                        EditRules.displayTitle(auto, edit),
-                        style = t.display.copy(fontSize = t.display.fontSize * 0.8f, lineHeight = t.display.lineHeight * 0.8f),
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(d.gapXS))
+                    Spacer(Modifier.height(d.gapM))
+                    Text(EditRules.displayTitle(auto, edit), style = t.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         (if (edit.customTitle != null) "$auto · " else "") + (album?.name ?: ""),
                         style = t.heading.copy(color = SynePalette.TextSecondary), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(formatDate(tr.startedAt), style = t.meta)
-                    edit.description?.let {
-                        Spacer(Modifier.height(d.gapS))
-                        Text(it, style = t.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
                     if (edit.tags.isNotEmpty()) {
-                        Spacer(Modifier.height(d.gapS))
+                        Spacer(Modifier.height(d.gapXS))
                         Row(horizontalArrangement = Arrangement.spacedBy(d.gapXS)) { edit.tags.take(4).forEach { TagChip(it) } }
                     }
 
@@ -418,15 +422,35 @@ fun TrackScreen(vm: MainViewModel, tripId: Long, fresh: Boolean = false) {
                     }
                     if (!parked) Text("정차(P)가 확인되면 편집할 수 있어요 · 휴대폰에서도 꾸밀 수 있어요", style = t.meta)
 
-                    Spacer(Modifier.height(d.gapL))
+                    Spacer(Modifier.height(d.gapM))
                     Row(horizontalArrangement = Arrangement.spacedBy(d.gapS)) {
                         StatTile(SyneIcon.Distance, "거리", meters?.let { formatKm(it) } ?: "–", "km", Modifier.weight(1f))
                         StatTile(SyneIcon.Clock, "시간", formatDuration(tr.songSec), "", Modifier.weight(1f))
-                        StatTile(SyneIcon.Smooth, "부드러움", "${tr.avgSmoothness.toInt()}", "%", Modifier.weight(1f), accent = true)
                         StatTile(SyneIcon.Brake, "급제동", "${tr.hardBrakes}", "회", Modifier.weight(1f))
                     }
 
-                    Spacer(Modifier.weight(1f))
+                    // 주행 중엔 숨겨 둔 부드러움을 여기서 공개: 큰 금빛 숫자 + 링(통계와 플레이어 사이 남는 높이에 맞춘다)
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        val ring = (maxHeight - d.gapM).coerceIn(0.dp, 150.dp)
+                        if (ring >= 72.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SmoothRing(tr.avgSmoothness.toInt(), ring)
+                                Spacer(Modifier.width(d.gapL))
+                                Column {
+                                    Text("부드러움", style = t.label)
+                                    Text(
+                                        buildAnnotatedString {
+                                            append("${tr.avgSmoothness.toInt()}")
+                                            withStyle(SpanStyle(fontSize = t.numericL.fontSize * 0.45f)) { append("%") }
+                                        },
+                                        style = t.numericL.copy(color = SynePalette.Gold, fontSize = t.numericL.fontSize * (ring / 150.dp).coerceIn(0.6f, 1f)),
+                                    )
+                                }
+                            }
+                        } else {
+                            StatTile(SyneIcon.Smooth, "부드러움", "${tr.avgSmoothness.toInt()}", "%", Modifier.fillMaxWidth(), accent = true, tile = false)
+                        }
+                    }
                     MiniPlayer(
                         cover = null,
                         title = "하이라이트 · 도착 직전 30초",
@@ -448,5 +472,19 @@ fun TrackScreen(vm: MainViewModel, tripId: Long, fresh: Boolean = false) {
             }
             Spacer(Modifier.weight(1f))
         }
+    }
+}
+
+/** 부드러움 링(금빛): 0~100%를 원호로 */
+@Composable
+private fun SmoothRing(value: Int, size: Dp) {
+    androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        val w = this.size.minDimension * 0.1f
+        val inset = w / 2
+        val arc = androidx.compose.ui.geometry.Size(this.size.width - w, this.size.height - w)
+        val tl = androidx.compose.ui.geometry.Offset(inset, inset)
+        drawArc(SynePalette.LineStrong, 0f, 360f, false, tl, arc, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
+        drawArc(SynePalette.Gold, -90f, 360f * value.coerceIn(0, 100) / 100f, false, tl, arc,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round))
     }
 }

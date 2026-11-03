@@ -30,6 +30,15 @@
     <!-- 생성형 AI 서버 호출(정차 P 이후에만) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 홈 목적지 칸을 누르면 내비 앱을 연다(Android 11+ 패키지 가시성) -->
+    <queries>
+        <package android:name="ai.umos.maps.android.navigation.app" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_MAPS" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SyneApp"
         android:allowBackup="false"

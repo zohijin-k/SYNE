@@ -4,6 +4,7 @@ import ai.syne.app.SyneLog
 import ai.syne.app.cover.ArtBrief
 import ai.syne.app.cover.CoverPipeline
 import ai.syne.app.cover.DriveFeel
+import ai.syne.app.cover.RouteShape
 import ai.syne.core.share.AlbumBundle
 import ai.syne.core.share.BundleManifest
 import ai.syne.core.share.SampleLite
@@ -74,6 +75,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
             result.notes.map { it.pitch }, dao.countGenreBefore(result.genre, stamp),
             recent = dao.recentArtTags(result.genre, 3).map { it.removePrefix("art2:") },
             drive = DriveFeel.of(result.samples.map { it.speedKmh }),
+            route = RouteShape.from(result.samples.map { it.speedKmh }, result.samples.map { it.steeringDeg }),
         )
         val coverRel = runCatching { covers.create(brief, stamp, allowRemote = false) }
             .onFailure { SyneLog.e("cover render failed", it) }.getOrNull()
@@ -256,10 +258,6 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
     }
 
     /** 트랙의 파동: 멜로디 노트 굴곡 + 가장 많았던 레이어 수 + 평균 부드러움 */
-    /** 저장된 장소 이름(자주 간 순) + 내부용 목적지 참조. 좌표는 화면에 나가지 않는다 */
-    suspend fun placeNames(): List<Pair<String, ai.syne.app.signals.DestinationRef>> = withContext(Dispatchers.IO) {
-        dao.places().sortedByDescending { it.visits }.map { it.name to ai.syne.app.signals.DestinationRef(it.name, it.lat, it.lon, null) }
-    }
 
     suspend fun trackWave(id: Long): ai.syne.core.art.WaveData? = withContext(Dispatchers.IO) {
         val t = dao.trip(id) ?: return@withContext null

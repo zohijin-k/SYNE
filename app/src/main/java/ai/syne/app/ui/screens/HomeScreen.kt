@@ -2,7 +2,6 @@ package ai.syne.app.ui.screens
 
 import ai.syne.app.Genre
 import ai.syne.app.engine.Section
-import ai.syne.app.ui.DestinationOption
 import ai.syne.app.ui.MainViewModel
 import ai.syne.app.ui.Route
 import ai.syne.core.art.SignatureObject
@@ -75,7 +74,6 @@ fun HomeScreen(vm: MainViewModel) {
     val section by vm.songSection.collectAsStateWithLifecycle()
     val demoCourse by vm.demoCourse.collectAsStateWithLifecycle()
     val orbit by vm.homeOrbit.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf(false) }
     val d = Syne.dims
     val t = Syne.type
 
@@ -128,18 +126,16 @@ fun HomeScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(d.gapL))
                 Text("목적지", style = t.label)
                 Spacer(Modifier.height(d.gapS))
-                DestinationField(vm, onEditing = { editing = it })
-                if (!editing) {
-                    Spacer(Modifier.height(d.gapXL))
-                    SyneButton(
-                        if (playing) "사운드 멈추기" else "내 사운드 만들기",
-                        { vm.toggleSong() },
-                        Modifier.fillMaxWidth(),
-                        kind = if (playing) ButtonKind.Secondary else ButtonKind.Primary,
-                        size = ButtonSize.Large,
-                        icon = if (playing) SyneIcon.Pause else SyneIcon.Play,
-                    )
-                }
+                DestinationField(vm)
+                Spacer(Modifier.height(d.gapXL))
+                SyneButton(
+                    if (playing) "사운드 멈추기" else "내 사운드 만들기",
+                    { vm.toggleSong() },
+                    Modifier.fillMaxWidth(),
+                    kind = if (playing) ButtonKind.Secondary else ButtonKind.Primary,
+                    size = ButtonSize.Large,
+                    icon = if (playing) SyneIcon.Pause else SyneIcon.Play,
+                )
                 Spacer(Modifier.weight(1f))
             }
         }
@@ -147,86 +143,38 @@ fun HomeScreen(vm: MainViewModel) {
 }
 
 /**
- * 목적지 입력칸(높이 touchL). 내비 경로가 있으면 그 이름(읽기 전용, 경로는 내비 앱이 정한다).
- * 없으면 직접 입력 — 아래에 추천(데모 코스 목적지·저장된 장소)이 뜨고, 그동안 시작 버튼은 숨긴다.
+ * 목적지(읽기 전용): 내비 경로가 있으면 그 이름과 예상 시간. 경로는 내비 앱이 정한다(직접 입력 없음).
+ * 경로가 없으면 안내 문구 — 누르면 내비 앱을 연다(정차 중 홈에서만 보이는 화면).
  */
 @Composable
-private fun DestinationField(vm: MainViewModel, onEditing: (Boolean) -> Unit) {
+private fun DestinationField(vm: MainViewModel) {
     val navDest by vm.destination.collectAsStateWithLifecycle()
     val remain by vm.remainSec.collectAsStateWithLifecycle()
-    val text by vm.destText.collectAsStateWithLifecycle()
-    val planned by vm.plannedDest.collectAsStateWithLifecycle()
-    val options by vm.destOptions.collectAsStateWithLifecycle()
-    val focus = LocalFocusManager.current
-    var focused by remember { mutableStateOf(false) }
     val d = Syne.dims
     val t = Syne.type
-    val line by animateColorAsState(if (focused) SynePalette.Primary else SynePalette.Line, tween(200), label = "line")
-    val shape = RoundedCornerShape(d.radiusS)
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().height(d.touchL).clip(shape).background(SynePalette.Surface)
-                .border(if (focused) 2.dp else 1.dp, line, shape).padding(start = d.gapM, end = d.gapXS),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(SyneIcon.Pin, if (focused) SynePalette.Primary else SynePalette.TextSecondary)
-            Spacer(Modifier.width(d.gapS))
-            val style = t.heading.copy(color = SynePalette.Text)
-            Box(Modifier.weight(1f)) {
-                if (navDest != null) {
-                    Text(navDest?.name ?: "목적지", style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                } else {
-                    if (text.isEmpty()) Text("어디로 갈까요?", style = style.copy(color = SynePalette.TextTertiary))
-                    BasicTextField(
-                        value = text,
-                        onValueChange = vm::setDestText,
-                        singleLine = true,
-                        textStyle = style,
-                        cursorBrush = SolidColor(SynePalette.Primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            options.firstOrNull { it.name == text.trim() }?.let(vm::chooseDestination)
-                            focus.clearFocus()
-                        }),
-                        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused; onEditing(it.isFocused) },
-                    )
-                }
-            }
-            val hint = when {
-                navDest != null -> remain?.let { "내비 · 약 ${(it + 59) / 60}분" } ?: "내비 경로"
-                planned?.demoCourse != null -> "데모 코스 ${planned?.demoCourse}"
-                planned != null -> "저장된 장소"
-                else -> null
-            }
-            hint?.let { Text(it, style = t.meta, modifier = Modifier.padding(horizontal = d.gapS)) }
-            if (navDest == null && text.isNotEmpty()) IconButton(SyneIcon.Close, { vm.setDestText("") }, tint = SynePalette.TextSecondary)
-        }
-        if (focused && navDest == null && options.isNotEmpty()) {
-            Spacer(Modifier.height(d.gapS))
-            Column(Modifier.fillMaxWidth().clip(shape).background(SynePalette.Surface)) {
-                options.forEachIndexed { i, o ->
-                    if (i > 0) HairLine()
-                    Suggestion(o) { vm.chooseDestination(o); focus.clearFocus() }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Suggestion(o: DestinationOption, onClick: () -> Unit) {
-    val d = Syne.dims
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
+    val bg by animateColorAsState(if (pressed) SynePalette.Surface2 else SynePalette.Surface, tween(160), label = "dest")
+    val shape = RoundedCornerShape(d.radiusS)
+    val dest = navDest
     Row(
-        Modifier.fillMaxWidth().height(d.touch + 8.dp).background(if (pressed) SynePalette.Surface2 else Color.Transparent)
-            .clickable(src, indication = null, onClick = onClick).padding(horizontal = d.gapM),
+        Modifier.fillMaxWidth().height(d.touchL).clip(shape).background(bg).border(1.dp, SynePalette.Line, shape)
+            .clickable(src, indication = null) { vm.openNavigation() }.padding(start = d.gapM, end = d.gapS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(SyneIcon.Pin, SynePalette.TextTertiary, size = d.icon * 0.8f)
+        Icon(SyneIcon.Pin, if (dest != null) SynePalette.Primary else SynePalette.TextSecondary)
         Spacer(Modifier.width(d.gapS))
-        Text(o.name, style = Syne.type.heading, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(if (o.demoCourse != null) "데모 코스 ${o.demoCourse}" else "저장된 장소", style = Syne.type.meta)
+        Column(Modifier.weight(1f)) {
+            if (dest != null) {
+                Text(dest.name ?: "목적지", style = t.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                remain?.let { Text("내비 경로 · 약 ${(it + 59) / 60}분", style = t.meta) }
+            } else {
+                Text("내비에서 목적지를 정해 주세요", style = t.heading.copy(color = SynePalette.TextSecondary), maxLines = 1)
+                Text("목적지가 없어도 곡은 만들어져요", style = t.meta, maxLines = 1)
+            }
+        }
+        Text("내비 열기", style = t.label.copy(color = SynePalette.Focus))
+        Spacer(Modifier.width(d.gapXS))
+        Icon(SyneIcon.Chevron, SynePalette.Focus, size = d.icon * 0.8f)
     }
 }

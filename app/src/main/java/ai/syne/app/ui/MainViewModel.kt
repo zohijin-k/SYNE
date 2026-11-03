@@ -25,7 +25,6 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,8 +70,6 @@ data class DrivingUi(
     val orbit: OrbitParams,
 )
 
-/** 홈 목적지 입력의 추천 항목. demoCourse가 있으면 데모 주행 코스를 고른다. 좌표는 내부 전용. */
-data class DestinationOption(val name: String, val tag: String, val demoCourse: String? = null, val ref: DestinationRef? = null)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -109,49 +106,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    // ---------- 목적지(홈 입력): 내비 경로가 있으면 그게 우선, 없으면 직접 고른 목적지 ----------
-    private val _plannedDest = MutableStateFlow<DestinationOption?>(null)
-    val plannedDest: StateFlow<DestinationOption?> = _plannedDest.asStateFlow()
 
-    /** 직접 입력한 이름(추천에서 고르지 않은 자유 입력). 코스 예측에는 쓰지 못하고 표시만 한다. */
-    private val _destText = MutableStateFlow("")
-    val destText: StateFlow<String> = _destText.asStateFlow()
-    fun setDestText(t: String) {
-        _destText.value = t
-        if (_plannedDest.value?.name != t) _plannedDest.value = null
-    }
-
-    private var demoDestinations: List<DestinationOption>? = null
-
-    /** 데모 코스 목적지 이름(assets JSON의 destination.name). 처음 한 번만 읽는다 */
-    private suspend fun demoDestinations(): List<DestinationOption> = demoDestinations ?: withContext(Dispatchers.IO) {
-        ReplaySignals.COURSES.mapNotNull { (course, asset) ->
-            runCatching {
-                val json = getApplication<Application>().assets.open(asset).bufferedReader().use { it.readText() }
-                JSONObject(json).optJSONObject("destination")?.optString("name")?.takeIf { it.isNotBlank() }
-                    ?.let { DestinationOption(it, "DEMO $course", demoCourse = course) }
-            }.getOrNull()
-        }
-    }.also { demoDestinations = it }
-
-    /** 입력 중인 글자에 맞는 추천(데모 코스 목적지 + 저장된 장소). 비어 있으면 전부 */
-    val destOptions: StateFlow<List<DestinationOption>> = _destText.mapLatest { q ->
-        val saved = trips.placeNames().map { (name, ref) -> DestinationOption(name, "SAVED", ref = ref) }
-        (demoDestinations() + saved).distinctBy { it.name }
-            .filter { q.isBlank() || it.name.contains(q.trim(), ignoreCase = true) }
-            .take(5)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    fun chooseDestination(o: DestinationOption) {
-        _plannedDest.value = o
-        _destText.value = o.name
-        o.demoCourse?.let { selectDemoCourse(it) }
-    }
-
-    /** 지금 만들고 있는 코스 앨범(예측) — 곡 시작 위치·내비 목적지(없으면 직접 고른 장소)로 계산, 좌표는 화면에 나가지 않음 */
+    /** 지금 만들고 있는 코스 앨범(예측) — 곡 시작 위치·내비 목적지로 계산, 좌표는 화면에 나가지 않음 */
     val courseLine: StateFlow<String?> = combine(
-        syne.engine.state.map { it.playing }.distinctUntilChanged(), syne.signals.position, syne.signals.destination, _plannedDest,
-    ) { p, pos, dest, planned -> Triple(p, pos, dest ?: planned?.ref) }
+        syne.engine.state.map { it.playing }.distinctUntilChanged(), syne.signals.position, syne.signals.destination,
+    ) { p, pos, dest -> Triple(p, pos, dest) }
         .mapLatest { (p, pos, dest) -> if (p) trips.predictCourse(pos, dest) else null }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -250,8 +209,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val trackRows: StateFlow<List<TrackRow>> = _filter.flatMapLatest { f -> if (f == FAVORITES) trips.trackRows(null, favOnly = true) else trips.trackRows(f) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** 내비 목적지(홈 '어디로 갈까요?' 패널, 읽기 전용) */
+    /** 내비 목적지(홈 목적지 칸, 읽기 전용 — 경로는 내비 앱이 정한다) */
     val destination = syne.signals.destination
+
+    /**
+     * 내비 앱 열기(정차 중 홈에서만). Pleos 내비 → 없으면 시스템 지도 앱.
+     * @return 열었으면 true
+     */
+    fun openNavigation(): Boolean {
+        val ctx = getApplication<Application>()
+        val pm = ctx.packageManager
+        val intent = pm.getLaunchIntentForPackage(NAVI_PACKAGE)
+            ?: android.content.Intent.makeMainSelectorActivity(android.content.Intent.ACTION_MAIN, android.content.Intent.CATEGORY_APP_MAPS)
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { ctx.startActivity(intent) }.onFailure { SyneLog.w("내비 앱 열기 실패: ${it.message}") }.isSuccess
+    }
     val remainSec = syne.signals.remainSec
 
     /** 홈 시그니처 오브젝트: 최근 트랙의 음악 데이터로(없으면 잔잔한 기본) */
@@ -318,7 +290,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun file(rel: String?) = trips.file(rel)
 
     // ---------- 휴대폰용 파일 만들기(번들 파일, 직접 전송 아님) ----------
-    companion object { const val FAVORITES = "fav" }
+    companion object {
+        const val FAVORITES = "fav"
+        /** Pleos Connect 내비 앱(docs/PLEOS_NOTES.md) */
+        const val NAVI_PACKAGE = "ai.umos.maps.android.navigation.app"
+    }
 
     sealed interface ExportState {
         data object Idle : ExportState
