@@ -423,34 +423,14 @@ fun TrackScreen(vm: MainViewModel, tripId: Long, fresh: Boolean = false) {
                     if (!parked) Text("정차(P)가 확인되면 편집할 수 있어요 · 휴대폰에서도 꾸밀 수 있어요", style = t.meta)
 
                     Spacer(Modifier.height(d.gapM))
-                    Row(horizontalArrangement = Arrangement.spacedBy(d.gapS)) {
-                        StatTile(SyneIcon.Distance, "거리", meters?.let { formatKm(it) } ?: "–", "km", Modifier.weight(1f))
-                        StatTile(SyneIcon.Clock, "시간", formatDuration(tr.songSec), "", Modifier.weight(1f))
-                        StatTile(SyneIcon.Brake, "급제동", "${tr.hardBrakes}", "회", Modifier.weight(1f))
+                    // 통계 줄: 첫 칸은 넓은 부드러움 카드(주행 중엔 숨겨 둔 점수를 여기서 공개 — 링 + 큰 금빛 숫자), 이어서 거리·시간·급제동
+                    Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(d.gapS)) {
+                        SmoothCard(tr.avgSmoothness.toInt(), Modifier.weight(1.7f).fillMaxHeight())
+                        StatTile(SyneIcon.Distance, "거리", meters?.let { formatKm(it) } ?: "–", "km", Modifier.weight(1f).fillMaxHeight())
+                        StatTile(SyneIcon.Clock, "시간", formatDuration(tr.songSec), "", Modifier.weight(1f).fillMaxHeight())
+                        StatTile(SyneIcon.Brake, "급제동", "${tr.hardBrakes}", "회", Modifier.weight(1f).fillMaxHeight())
                     }
-
-                    // 주행 중엔 숨겨 둔 부드러움을 여기서 공개: 큰 금빛 숫자 + 링(통계와 플레이어 사이 남는 높이에 맞춘다)
-                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        val ring = (maxHeight - d.gapM).coerceIn(0.dp, 150.dp)
-                        if (ring >= 72.dp) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                SmoothRing(tr.avgSmoothness.toInt(), ring)
-                                Spacer(Modifier.width(d.gapL))
-                                Column {
-                                    Text("부드러움", style = t.label)
-                                    Text(
-                                        buildAnnotatedString {
-                                            append("${tr.avgSmoothness.toInt()}")
-                                            withStyle(SpanStyle(fontSize = t.numericL.fontSize * 0.45f)) { append("%") }
-                                        },
-                                        style = t.numericL.copy(color = SynePalette.Gold, fontSize = t.numericL.fontSize * (ring / 150.dp).coerceIn(0.6f, 1f)),
-                                    )
-                                }
-                            }
-                        } else {
-                            StatTile(SyneIcon.Smooth, "부드러움", "${tr.avgSmoothness.toInt()}", "%", Modifier.fillMaxWidth(), accent = true, tile = false)
-                        }
-                    }
+                    Spacer(Modifier.weight(1f))
                     MiniPlayer(
                         cover = null,
                         title = "하이라이트 · 도착 직전 30초",
@@ -471,6 +451,31 @@ fun TrackScreen(vm: MainViewModel, tripId: Long, fresh: Boolean = false) {
                 }
             }
             Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/** 부드러움 카드: 링 + 큰 금빛 숫자(통계 카드와 같은 모양·높이) */
+@Composable
+private fun SmoothCard(value: Int, modifier: Modifier) {
+    val d = Syne.dims
+    val t = Syne.type
+    Row(
+        modifier.clip(RoundedCornerShape(d.radiusM)).background(SynePalette.Surface).padding(horizontal = d.cardPad, vertical = d.gapM),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SmoothRing(value, 76.dp)
+        Spacer(Modifier.width(d.gapM))
+        Column {
+            Text("부드러움", style = t.label)
+            Text(
+                buildAnnotatedString {
+                    append("$value")
+                    withStyle(SpanStyle(fontSize = t.numericL.fontSize * 0.3f)) { append(" %") }
+                },
+                style = t.numericL.copy(color = SynePalette.Gold, fontSize = t.numericL.fontSize * 0.7f, lineHeight = t.numericL.lineHeight * 0.7f),
+                maxLines = 1,
+            )
         }
     }
 }

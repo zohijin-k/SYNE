@@ -79,7 +79,7 @@ private fun Sample(mood: String, i: Int, modifier: Modifier) {
             val steer = List(150) { k -> (40f + i * 25f) * kotlin.math.sin(k / (12f + i * 6f)).toFloat() + (if (i % 2 == 0) 12f else -8f) }
             val route = ai.syne.app.cover.RouteShape.from(speeds, steer)
             val brief = ArtBrief.from(mood, start, 90f + i * 70f, 60f + i * 7f, i % 3, pitches, moodIndex = i, recent = recentFor(mood, i), route = route)
-            ProceduralCoverGenerator.generate(brief, 384).asImageBitmap()
+            ai.syne.app.cover.CoverSignature.apply(ProceduralCoverGenerator.generate(brief, 384), brief.route, i + 1).asImageBitmap()
         }
     }
     Box(modifier.aspectRatio(1f).clip(RoundedCornerShape(Syne.dims.radiusS)).background(SynePalette.Surface)) {

@@ -77,9 +77,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
             drive = DriveFeel.of(result.samples.map { it.speedKmh }),
             route = RouteShape.from(result.samples.map { it.speedKmh }, result.samples.map { it.steeringDeg }),
         )
-        val coverRel = runCatching { covers.create(brief, stamp, allowRemote = false) }
-            .onFailure { SyneLog.e("cover render failed", it) }.getOrNull()
-
+        var volume = 0
         val id = db.withTransaction {
             val course = assignAlbum(result)
             val tripId = dao.insertTrip(
@@ -99,9 +97,10 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                     albumId = course.albumId,
                     volume = course.volume,
                     routeDistanceM = course.routeDistanceM,
-                    coverPath = coverRel,
+                    coverPath = null, // 아래에서 Vol 번호를 서명에 넣어 그린 뒤 채운다
                 ),
             )
+            volume = course.volume
             dao.insertSamples(
                 result.samples.map {
                     TripSampleEntity(tripId, it.t, it.speedKmh, it.steeringDeg, it.smoothness, it.layersMask, it.section.name)
@@ -118,6 +117,9 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
             )
             tripId
         }
+        // 앨범 아트: 기기 안에서 그려 도착 화면이 열리기 전에 채운다(서버 생성은 아래에서 뒤이어). 서명에 Vol 번호
+        runCatching { covers.create(brief, stamp, allowRemote = false, volume = volume) }
+            .onFailure { SyneLog.e("cover render failed", it) }.getOrNull()?.let { dao.updateCover(id, it) }
         _highlight.update { it + (id to MediaState.PENDING) }
         if (covers.hasRemote) _art.update { it + (id to ArtState.AI_PENDING) }
         onInserted(id)
@@ -142,7 +144,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
 
         // 서버 AI 커버(설정돼 있을 때만, 곡이 끝난 뒤=P 이후). 실패하면 기기 커버를 그대로 둔다
         if (covers.hasRemote) {
-            val ok = runCatching { covers.createRemote(brief, stamp)?.let { dao.updateCover(id, it) } != null }.getOrDefault(false)
+            val ok = runCatching { covers.createRemote(brief, stamp, volume)?.let { dao.updateCover(id, it) } != null }.getOrDefault(false)
             if (ok) dao.insertTags(listOf(TagEntity(id, "artsrc:ai")))
             _art.update { it + (id to if (ok) ArtState.AI_DONE else ArtState.AI_FAILED) }
         }
@@ -167,7 +169,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
                     t.genre, t.startedAt, t.songSec, t.avgSmoothness, t.hardBrakes,
                     dao.notePitches(t.id), dao.countGenreBefore(t.genre, t.startedAt),
                 )
-                val rel = covers.create(brief, t.startedAt, allowRemote = false)
+                val rel = covers.create(brief, t.startedAt, allowRemote = false, volume = t.volume)
                 val old = t.coverPath
                 dao.updateCover(t.id, rel)
                 dao.insertTags(listOf(TagEntity(t.id, "art2:${brief.medium.id}")))

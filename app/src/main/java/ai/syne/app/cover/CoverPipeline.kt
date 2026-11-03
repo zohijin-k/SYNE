@@ -69,14 +69,16 @@ class CoverStore(private val context: Context) {
 
 class CoverPipeline(context: Context) {
     private val store = CoverStore(context)
+    private val markFont = runCatching { androidx.core.content.res.ResourcesCompat.getFont(context, ai.syne.core.R.font.pretendard_semibold) }.getOrNull()
     private val remote = BuildConfig.COVER_SERVER.takeIf { it.isNotBlank() }?.let { RemoteCoverGenerator(it) }
 
     /**
      * 설계서 → 이미지 → 파일. 서버가 설정돼 있고 [allowRemote]면 먼저 시도, 실패하면 기기 안에서 그린다.
      * @return 저장된 상대 경로
      */
-    fun create(brief: ArtBrief, startedAtMs: Long, allowRemote: Boolean): String {
-        val bmp = (if (allowRemote) remote?.generate(brief, SIZE) else null) ?: ProceduralCoverGenerator.generate(brief, SIZE)
+    fun create(brief: ArtBrief, startedAtMs: Long, allowRemote: Boolean, volume: Int? = null): String {
+        val raw = (if (allowRemote) remote?.generate(brief, SIZE) else null) ?: ProceduralCoverGenerator.generate(brief, SIZE)
+        val bmp = CoverSignature.apply(raw, brief.route, volume, markFont) // 모든 커버에 같은 서명(경로 선 + SYNE · Vol.n)
         return try {
             store.save(startedAtMs, bmp)
         } finally {
@@ -87,8 +89,8 @@ class CoverPipeline(context: Context) {
     val hasRemote get() = remote != null
 
     /** 서버 AI로만 만들기. 실패하면 null(기존 커버 유지). 기존 파일을 같은 이름으로 덮어쓴다 */
-    fun createRemote(brief: ArtBrief, startedAtMs: Long): String? {
-        val bmp = remote?.generate(brief, SIZE) ?: return null
+    fun createRemote(brief: ArtBrief, startedAtMs: Long, volume: Int? = null): String? {
+        val bmp = CoverSignature.apply(remote?.generate(brief, SIZE) ?: return null, brief.route, volume, markFont)
         return try { store.save(startedAtMs, bmp) } finally { bmp.recycle() }
     }
 

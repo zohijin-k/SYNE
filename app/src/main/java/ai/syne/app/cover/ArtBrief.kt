@@ -73,7 +73,7 @@ data class ArtBrief(
             append(if (calm > 0.8f) "Serene and clean. " else if (calm > 0.55f) "Gentle, slightly textured. " else "Restless, raw texture. ")
             if (tension > 0.3f || drive.surge > 0.6f) append("A hint of tension and contrast. ")
             if (drive.stopsPerKm > 2f) append("Stop-and-go city rhythm. ") else if (drive.distanceM > 5000) append("A sense of open distance. ")
-            if (route != null) append("A faint ridge line or brush flow subtly echoing the shape of the day's route, not a map. ")
+            // 경로 선·서명은 앱이 이미지 위에 따로 얹는다(CoverSignature) — 생성 이미지엔 넣지 않는다
             append("Original artwork, no text, no letters, no numbers, no logos, no watermark.")
         }
 

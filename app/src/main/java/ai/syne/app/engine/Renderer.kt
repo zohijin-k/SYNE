@@ -279,7 +279,7 @@ internal class Renderer(
                 dropArmed = false
                 dropRiser = false
                 sendBoost = 3f // 빠지는 드럼·베이스의 꼬리를 리버브로 길게
-                SyneLog.d("STOP → 드럼·베이스 OFF, 패드+잔향 (bar $bar)")
+                SyneLog.d(if (pack.beatDrop) "STOP → 드럼·808 OFF, 벨 루프+1/8 에코 (bar $bar)" else "STOP → 드럼·베이스 OFF, 패드+잔향 (bar $bar)")
             } else if (!moving && speedKmh > GO_KMH) {
                 moving = true
                 if (!ended && planner.section != Section.ENDING) {

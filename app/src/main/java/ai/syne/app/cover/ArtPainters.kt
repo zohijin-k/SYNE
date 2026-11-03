@@ -23,8 +23,7 @@ import kotlin.random.Random
  * 기기 안에서 그리는 앨범 아트(서버 생성이 없거나 실패할 때의 기본 경로).
  * 매체마다 다른 화가가 그린 것처럼: 필름 사진, 리소 인쇄, 수채 일러스트, 콜라주, 안개 풍경…
  * 글자·로고·경로 지도는 그리지 않는다. 보라 계열 색 없음.
- * 모든 커버에 그날 경로의 '모양'이 은은하게 스민다(routeSilhouette): 풍경 계열은 먼 능선·지평선으로,
- * 추상 계열은 붓 흐름으로. 지도처럼 보이지 않게 화면의 색을 빌려 낮은 대비로만 그린다.
+ * 경로 선과 "SYNE · Vol.n" 서명은 여기서 그리지 않는다 — CoverSignature가 모든 커버(AI 생성 포함)에 같은 형식으로 얹는다.
  */
 object ArtPainters {
 
@@ -51,7 +50,6 @@ object ArtPainters {
             ArtMedium.SURREAL -> a.surreal()
             ArtMedium.NIGHT_BOKEH -> a.nightBokeh()
         }
-        b.route?.let { a.routeSilhouette(bmp, it) }
         return bmp
     }
 }
@@ -1055,82 +1053,4 @@ private fun Art.nightBokeh() {
     }
     grain(0.05f, 0.08f, 1.4f)
     vignette(0.45f)
-}
-
-// =====================================================================
-//  그날의 경로 실루엣(모든 매체 공통, 은은하게)
-// =====================================================================
-
-/** 풍경 계열: 경로의 수직 편차(profile)를 먼 능선·지평선으로 */
-private val RIDGE_MEDIA = setOf(
-    ArtMedium.FILM_PHOTO, ArtMedium.FOG_LANDSCAPE, ArtMedium.STILL_HORIZON, ArtMedium.WATERCOLOR, ArtMedium.OIL_PAINTING,
-    ArtMedium.SUNSET_STRIPES, ArtMedium.NEON_CITY, ArtMedium.SURREAL, ArtMedium.HAND_DRAWN, ArtMedium.RISO_PRINT,
-)
-
-/** 화면의 한 띠 평균색(ARGB) */
-private fun bandColor(bmp: Bitmap, y0: Float, y1: Float): Int {
-    var r = 0L; var g = 0L; var bl = 0L; var n = 0
-    val w = bmp.width; val h = bmp.height
-    for (yi in 0 until 6) for (xi in 0 until 12) {
-        val x = ((xi + 0.5f) / 12 * w).toInt().coerceIn(0, w - 1)
-        val y = ((y0 + (y1 - y0) * (yi + 0.5f) / 6) * h).toInt().coerceIn(0, h - 1)
-        val c = bmp.getPixel(x, y)
-        r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; bl += c and 0xFF; n++
-    }
-    return (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (bl / n).toInt()
-}
-
-private fun luminance(c: Int) = (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
-
-private fun Art.routeSilhouette(bmp: Bitmap, route: RouteShape) {
-    if (b.medium in RIDGE_MEDIA) {
-        // 먼 능선: 화면 아래쪽 1/4 띠, 높이 = 경로가 직선에서 벗어난 정도. 그 띠의 색을 조금 어둡게(밝은 그림)/밝게(어두운 그림)
-        val base = s * 0.8f
-        val amp = s * 0.07f
-        val local = bandColor(bmp, 0.7f, 0.85f)
-        val dark = luminance(local) < 0.35f
-        val tone = if (dark) mix(local, argb(0xFFFFFFFF), 0.18f) else mix(local, argb(0xFF000000), 0.28f)
-        val path = Path().apply {
-            moveTo(0f, s)
-            val n = route.profile.size
-            for (k in 0 until n) {
-                val x = s * k / (n - 1)
-                val y = base - amp * (0.5f + 0.5f * route.profile[k])
-                if (k == 0) lineTo(x, y) else {
-                    val px = s * (k - 1) / (n - 1); val py = base - amp * (0.5f + 0.5f * route.profile[k - 1])
-                    quadTo(px, py, (px + x) / 2, (py + y) / 2)
-                }
-            }
-            lineTo(s, base - amp * (0.5f + 0.5f * route.profile.last()))
-            lineTo(s, s); close()
-        }
-        c.drawPath(path, fill(alpha(tone, 0.38f)).apply { maskFilter = BlurMaskFilter(3f * px, BlurMaskFilter.Blur.NORMAL) })
-        // 능선 윤곽에 아주 옅은 빛(지평선의 가장자리)
-        val rim = Path().apply {
-            val n = route.profile.size
-            for (k in 0 until n) {
-                val x = s * k / (n - 1); val y = base - amp * (0.5f + 0.5f * route.profile[k])
-                if (k == 0) moveTo(x, y) else lineTo(x, y)
-            }
-        }
-        c.drawPath(rim, stroke(alpha(if (dark) argb(0xFFFFFFFF) else mix(local, argb(0xFFFFFFFF), 0.5f), 0.16f), 2f * px))
-    } else {
-        // 붓 흐름: 경로의 2D 모양을 가운데 70% 상자에 맞춰 한 번의 부드러운 붓질로
-        val local = bandColor(bmp, 0.2f, 0.8f)
-        val dark = luminance(local) < 0.45f
-        val ink = if (dark) argb(0xFFF4EFE6) else argb(0xFF1A1714)
-        val m = s * 0.15f; val box = s * 0.7f
-        val pts = route.points
-        val path = Path().apply {
-            moveTo(m + pts[0] * box, m + pts[1] * box)
-            val n = pts.size / 2
-            for (k in 1 until n) {
-                val px0 = m + pts[2 * (k - 1)] * box; val py0 = m + pts[2 * (k - 1) + 1] * box
-                val x = m + pts[2 * k] * box; val y = m + pts[2 * k + 1] * box
-                quadTo(px0, py0, (px0 + x) / 2, (py0 + y) / 2)
-            }
-        }
-        c.drawPath(path, stroke(alpha(ink, 0.13f), s * 0.03f).apply { maskFilter = BlurMaskFilter(8f * px, BlurMaskFilter.Blur.NORMAL) })
-        c.drawPath(path, stroke(alpha(ink, 0.2f), s * 0.006f))
-    }
 }
