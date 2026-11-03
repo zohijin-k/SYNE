@@ -641,3 +641,24 @@ internal class Bass808Voice(private val sr: Int, private val decaySec: Float = 0
         if (env < 1e-4f && !hasPending) active = false
     }
 }
+
+/** 스테레오 피드백 딜레이(힙합 벨 스탭 에코). 딜레이 길이는 호출마다 지정(1/8박 등) */
+internal class StereoDelay(maxSamples: Int) {
+    private val bl = FloatArray(maxSamples)
+    private val br = FloatArray(maxSamples)
+    private var w = 0
+
+    fun process(l: FloatArray, r: FloatArray, n: Int, delaySamples: Int, feedback: Float, wet: Float) {
+        val d = delaySamples.coerceIn(1, bl.size - 1)
+        for (k in 0 until n) {
+            val rd = (w - d + bl.size) % bl.size
+            val yl = bl[rd]; val yr = br[rd]
+            // 핑퐁: 왼쪽 메아리가 오른쪽으로 넘어간다
+            bl[w] = l[k] + yr * feedback
+            br[w] = r[k] + yl * feedback
+            l[k] += yl * wet
+            r[k] += yr * wet
+            w = (w + 1) % bl.size
+        }
+    }
+}

@@ -67,11 +67,12 @@ internal class Renderer(
         private const val B_MELODY = 4
         private const val B_RICH = 5
         private const val B_ACCENT = 6 // 방향지시등 하이햇. 편성과 무관
-        private const val NB = 7
+        private const val B_STATE = 7 // 힙합 상태 소리(어두운 벨 스탭 루프 + 1/8 에코). Lo-fi는 쓰지 않음
+        private const val NB = 8
 
         //                                       pad   bass  drums keys  melody rich  accent
-        private val BUS_LEVEL = floatArrayOf(0.24f, 0.30f, 0.55f, 0.40f, 0.19f, 0.13f, 0.40f)
-        private val SEND = floatArrayOf(0.30f, 0.00f, 0.10f, 0.30f, 0.25f, 0.35f, 0.15f)
+        private val BUS_LEVEL = floatArrayOf(0.24f, 0.30f, 0.55f, 0.40f, 0.19f, 0.13f, 0.40f, 0.42f)
+        private val SEND = floatArrayOf(0.30f, 0.00f, 0.10f, 0.30f, 0.25f, 0.35f, 0.15f, 0.25f)
 
         /** 잦아듦(정지 직전 2마디): keys·melody만. 드럼·베이스는 정지 '순간'에 뚜렷하게 빠진다. */
         private const val SETTLE_BARS = 2f
@@ -143,6 +144,11 @@ internal class Renderer(
     private var stopHold = false
     private var restartPending = false
     private var restartForce = false // 출발 직후 다음 마디까지 드럼·베이스 강제 ON
+
+    // 힙합(beatDrop) 상태: 그루브가 켜지기 전·정차·엔딩엔 벨 스탭 루프만
+    private var grooveOn = false
+    private var dropArmed = false // 출발 감지 → 마디 4박에 리버스 심벌을 걸 차례
+    private var dropRiser = false // 리버스 심벌을 걸었다 → 다음 마디 첫 박에 비트 드롭
     private var overNow = false
     private var settleLatched = 1f
     private var riserArmed = false // 테이프 무음 중 리버스 심벌을 걸어 두었는가(다음 마디 첫 박에 스핀업)
@@ -186,6 +192,8 @@ internal class Renderer(
     private val melodyVoices = Array(10) { SynthVoice(sr) }
     private val drumVoices = Array(24) { SampleVoice() } // 하이햇 롤(최대 8타)까지
     private val accentVoices = Array(8) { SampleVoice() }
+    private val stateVoices = Array(12) { SynthVoice(sr) }
+    private val stateDelay = StereoDelay(sr) // 1/8박 에코(최대 1초)
 
     /** 808(힙합): 글라이드 모노 보이스 하나 */
     private val bass808 = Bass808Voice(sr)
@@ -267,21 +275,33 @@ internal class Renderer(
                 moving = false
                 stopHold = true
                 restartForce = false
+                grooveOn = false
+                dropArmed = false
+                dropRiser = false
                 sendBoost = 3f // 빠지는 드럼·베이스의 꼬리를 리버브로 길게
                 SyneLog.d("STOP → 드럼·베이스 OFF, 패드+잔향 (bar $bar)")
             } else if (!moving && speedKmh > GO_KMH) {
                 moving = true
                 if (!ended && planner.section != Section.ENDING) {
-                    stopHold = false
-                    restartPending = true
-                    restartForce = true
-                    SyneLog.d("GO → 킥과 함께 드럼 재시작 (bar $bar)")
+                    if (pack.beatDrop) {
+                        // 힙합: 바로 치지 않고 마디 4박 리버스 심벌 → 다음 마디 첫 박에 킥·808·드럼 동시 진입
+                        dropArmed = true
+                        SyneLog.d("GO → 비트 드롭 대기 (bar $bar)")
+                    } else {
+                        stopHold = false
+                        restartPending = true
+                        restartForce = true
+                        SyneLog.d("GO → 킥과 함께 드럼 재시작 (bar $bar)")
+                    }
                 }
             }
         } else {
             moving = false
             stopHold = false
             restartForce = false
+            grooveOn = false
+            dropArmed = false
+            dropRiser = false
         }
 
         // 3) 제한속도 초과 → 즉시 먹먹하게 / 복귀 시 1마디에 걸쳐 맑게
@@ -360,6 +380,11 @@ internal class Renderer(
             val l = busL[b]
             val r = busR[b]
             busLp[b]?.process(l, r, n)
+            if (b == B_STATE) {
+                // 정차·엔딩은 에코를 길게(잦아드는 메아리), 출발 전·인트로는 짧게
+                val tail = stopHold || planner.section == Section.ENDING || ended
+                stateDelay.process(l, r, n, beatSamples / 2, if (tail) 0.55f else 0.3f, if (tail) 0.6f else 0.22f)
+            }
             val level = BUS_LEVEL[b] * pack.busScale[b]
             val send = SEND[b]
             for (k in 0 until n) {
@@ -449,6 +474,17 @@ internal class Renderer(
     }
 
     private fun busTarget(b: Int): Float {
+        if (b == B_STATE) {
+            if (!pack.beatDrop) return 0f
+            return when {
+                planner.section == Section.ENDING || ended -> 1f
+                grooveOn -> 0f
+                stopHold -> 0.6f // 정차: 루프가 낮게 남아 에코로 잦아듦
+                else -> 1f
+            }
+        }
+        // 힙합: 그루브가 켜지기 전·정차 중엔 벨 루프 말고는 아무것도(패드 드론 없음). 엔딩은 따로
+        if (pack.beatDrop && !grooveOn && planner.section != Section.ENDING && !ended && b != B_ACCENT) return 0f
         if (b == B_ACCENT) return 1f
         var t = if (restartForce && (b == B_DRUMS || b == B_BASS)) 1f else busBase[b]
         if (t == 0f) return 0f
@@ -471,6 +507,7 @@ internal class Renderer(
         for (v in keysVoices) v.render(busL[B_KEYS], busR[B_KEYS], off, len)
         for (v in melodyVoices) v.render(busL[B_MELODY], busR[B_MELODY], off, len)
         for (v in accentVoices) v.render(busL[B_ACCENT], busR[B_ACCENT], off, len)
+        for (v in stateVoices) v.render(busL[B_STATE], busR[B_STATE], off, len)
         postVoice.render(postL, postR, off, len)
     }
 
@@ -481,6 +518,7 @@ internal class Renderer(
         B_DRUMS -> drumVoices.any { it.active }
         B_KEYS -> keysVoices.any { it.active }
         B_MELODY -> melodyVoices.any { it.active }
+        B_STATE -> pack.beatDrop // 힙합만: 에코 꼬리가 남아 있을 수 있다
         else -> accentVoices.any { it.active }
     }
 
@@ -527,6 +565,8 @@ internal class Renderer(
             val base = arranger.onBar(speed, limit, parked = gear == Gear.PARK, maxLayers = planner.maxLayers())
             val rich = drive.richEligible && !arranger.overLimit
             layers = if (rich) base + Layer.RICH else base
+            // 힙합: 비트가 떨어진 뒤엔 인트로 구간이라도 킥·808이 곡의 몸통(편성 상한과 무관)
+            if (pack.beatDrop && grooveOn && arranger.level >= 1) layers = (layers + Layer.DRUMS + Layer.BASS).distinct()
             melodyTone = arranger.melodyTone
             keysGain = arranger.keysGain
             sendBoostTarget = 1f
@@ -600,8 +640,26 @@ internal class Renderer(
         val swing = if (s % 2 == 1) swingSamples else 0
         val stepLen = samplesPerStep.toInt()
         val climax = planner.section == Section.CLIMAX
-        val drumsOn = (Layer.DRUMS in layers || restartForce) && !stopHold
-        val bassOn = (Layer.BASS in layers || restartForce) && !stopHold
+
+        // 힙합 비트 드롭: 출발 → 마디 4박에 리버스 심벌 → 다음 마디 첫 박에 킥·808·드럼 동시 진입
+        if (pack.beatDrop) {
+            if (s == 0 && dropRiser) {
+                dropRiser = false
+                grooveOn = true
+                stopHold = false
+                restartForce = true // 이번 마디는 편성과 무관하게 드럼·808
+                SyneLog.d("BEAT DROP (bar $bar)")
+            }
+            if (dropArmed && s == MusicTheory.STEPS_PER_BAR - MusicTheory.STEPS_PER_BEAT && tape.mode == 0) {
+                dropArmed = false
+                dropRiser = true
+                postVoice.trigger(riser, 0.9f, 0f, 0, clock)
+            }
+            if (!grooveOn) stateStep(s, swing)
+        }
+        val groove = !pack.beatDrop || grooveOn
+        val drumsOn = (Layer.DRUMS in layers || restartForce) && !stopHold && groove
+        val bassOn = (Layer.BASS in layers || restartForce) && !stopHold && groove
 
         // 출발 '재시작': 다음 16분에 킥 한 방
         if (restartPending) {
@@ -620,7 +678,7 @@ internal class Renderer(
         }
 
         // 로즈 컴핑: Lo-fi는 길게 눌러 주는 화음, 힙합은 짧게 자른 '찹' 화음
-        if (Layer.KEYS in layers && !stopHold) {
+        if (Layer.KEYS in layers && !stopHold && groove) {
             val (gateSteps, vel) = keysHit(s, climax)
             if (gateSteps > 0) {
                 chord.keys.forEachIndexed { idx, midi ->
@@ -632,11 +690,11 @@ internal class Renderer(
         }
 
         // 힙합 현악 스탭(pad 버스 자리 — 정차 중에도 남아 잔향과 함께 숨 쉰다)
-        if (pack.harmony == Harmony.STABS) stringStep(s, stepLen, swing, gateBars = 0)
+        if (pack.harmony == Harmony.STABS && groove) stringStep(s, stepLen, swing, gateBars = 0)
 
         // 조향 멜로디: 움직이는 동안 선율은 항상 진행(기록), 소리는 MELODY 레이어가 있을 때만
         if (arranger.melodyLine) {
-            val audible = Layer.MELODY in layers && !overNow
+            val audible = Layer.MELODY in layers && !overNow && groove
             val motif = MusicTheory.LEAD_MOTIF[bar % MusicTheory.LEAD_MOTIF.size]
             val offset = MusicTheory.steeringToDegreeOffset(steering)
             val idx = MusicTheory.LEAD_STEPS.indexOf(s)
@@ -652,24 +710,52 @@ internal class Renderer(
     private fun endingStep(s: Int) {
         val eb = planner.endingBar
         val stepLen = samplesPerStep.toInt()
+        if (pack.beatDrop) {
+            // 힙합 엔딩: 벨 스탭 루프 + 엔딩 리드 → 마지막 마디 첫 박에 808 한 방과 벨 스탭 → 에코 꼬리 2초 후 무음
+            if (eb < SongPlanner.ENDING_BARS - 1) stateStep(s, if (s % 2 == 1) swingSamples else 0)
+            else if (s == 0) {
+                bass(chord.bassMidi, 1f, 0)
+                stateStab(0.6f, 0)
+            }
+            endingLead(s, eb, stepLen)
+            return
+        }
         if (s == 0) {
             bass(chord.bassMidi, 0.85f, stepLen * 15)
             chord.keys.forEachIndexed { idx, midi ->
                 alloc(keysVoices).noteOn(midi.toFloat(), 0.5f, -0.15f + 0.1f * idx, idx * 140, stepLen * if (eb == 3) 16 else 12, keysPatch, clock)
             }
-            if (pack.harmony == Harmony.STABS) stringStep(0, stepLen, 0, gateBars = if (eb == 3) 1 else 0)
         }
         when {
             eb == 0 && (s == 0 || s == 8) -> drum(kit.kick, 0.7f)
             eb == 0 && s == 12 -> drum(kit.snare, 0.5f)
             (eb == 1 || eb == 2) && s == 0 -> drum(kit.kick, 0.8f)
         }
+        endingLead(s, eb, stepLen)
+    }
+
+    /** 엔딩 리드: A4로 내려앉는 선율(모든 장르 공통) */
+    private fun endingLead(s: Int, eb: Int, stepLen: Int) {
         if (eb < MusicTheory.ENDING_LEAD_STEPS.size) {
             val i = MusicTheory.ENDING_LEAD_STEPS[eb].indexOf(s)
             if (i >= 0) {
                 val last = eb == MusicTheory.ENDING_LEAD_STEPS.size - 1
                 melody(MusicTheory.ENDING_LEAD_DEGREES[eb][i], 0, if (last) stepLen * 28 else stepLen * 3, vel = 0.55f, steer = false)
             }
+        }
+    }
+
+    /** 힙합 상태 소리: 어두운 벨 스탭 2마디 루프(상태 버스 = 800Hz 로우패스 + 1/8 에코) */
+    private fun stateStep(s: Int, swing: Int) {
+        val hit = if (bar % 2 == 0) when (s) { 0 -> 0.6f; 6 -> 0.42f; 10 -> 0.5f; else -> 0f }
+        else when (s) { 0 -> 0.55f; 3 -> 0.36f; 8 -> 0.48f; 14 -> 0.32f; else -> 0f }
+        if (hit > 0f) stateStab(hit, if (s % 2 == 1) swing else 0)
+    }
+
+    private fun stateStab(vel: Float, delay: Int) {
+        val stepLen = samplesPerStep.toInt()
+        chord.triad.forEachIndexed { idx, midi ->
+            alloc(stateVoices).noteOn(midi.toFloat(), vel, -0.3f + 0.3f * idx, delay + idx * 40, stepLen * 2, bellStabPatch, clock)
         }
     }
 

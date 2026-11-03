@@ -247,6 +247,42 @@ class OfflineRenderTest {
         assertTrue("48k → 7k 다운샘플이면 대부분의 샘플이 직전 값과 같다: $held", held > 0.8f)
     }
 
+    @Test fun `힙합 - 출발 전엔 벨 루프만, 출발하면 다음 마디 첫 박에 비트 드롭`() {
+        // P 0~3초, D 정지 3~5초, 5초부터 가속(약 5.7초에 5km/h 통과)
+        val x = render("hiphop_beat_drop", 16f, pack = GenrePack.HIPHOP, drive = cruiseThen(30f) { Frame(50f, false) })
+        val goSec = 5f + 5f / 50f * 7f
+        val firstAfterGo = barStarts.map { it.toFloat() / sr }.first { it > goSec }
+        val dropSec = barStarts.map { it.toFloat() / sr }.first { it > firstAfterGo } // 다음 마디 4박 심벌 → 그다음 첫 박
+            .let { candidate -> if (firstAfterGo - goSec > 4 * 60f / 89 / 4 * 4 * 0.25f + 0.02f) firstAfterGo else candidate }
+        val introRms = rmsDb(x, 0.5f, 5f)
+        val introLf = lfDb(x, 0.5f, 5f)
+        val dropLf = lfDb(x, dropSec + 0.05f, dropSec + 2.5f)
+        println("hiphop beat drop: go=%.2fs drop=%.2fs intro RMS=%.1f LF=%.1f → after drop LF=%.1f dB".format(goSec, dropSec, introRms, introLf, dropLf))
+        assertTrue("벨 루프는 들려야 함: $introRms", introRms > -45)
+        // 벨 루프도 200Hz 근처 성분이 있어 150Hz 저역 측정에 조금 잡힌다 — 킥·808이 들어오면 그보다 8dB 이상 커진다
+        assertTrue("드롭 뒤 킥·808: introLf=$introLf dropLf=$dropLf", dropLf > introLf + 8)
+        // 드롭 직전(마지막 박 직전까지)엔 아직 킥·808이 없다
+        val preLf = lfDb(x, dropSec - 1.2f, dropSec - 0.75f)
+        assertTrue("드롭 전 preLf=$preLf dropLf=$dropLf", dropLf > preLf + 8)
+    }
+
+    @Test fun `힙합 엔딩 - 808 한 방과 벨 에코 꼬리 뒤 완전 무음`() {
+        val x = render("hiphop_ending", 50f, pack = GenrePack.HIPHOP, drive = cruiseThen(14f) { t ->
+            if (t < 6f) Frame((50f * (1 - t / 6f)).coerceAtLeast(0f), true) else Frame(0f, true, Gear.PARK)
+        })
+        assertTrue("곡이 끝나야 함", finishedAt > 0)
+        val from = (finishedAt - (0.5f * sr).toInt()) * 2
+        val maxAbs = (from until finishedAt * 2).maxOf { abs(x[it]) }
+        val endSec = finishedAt.toFloat() / sr
+        // 마지막 엔딩 마디 = 꼬리(2초 + 0.5초) 바로 앞 한 마디. 그 첫 박에 808 한 방
+        val lastBarStart = endSec - 2.5f - 4 * 60f / 89
+        val boom = lfDb(x, lastBarStart, lastBarStart + 0.6f)
+        val before = lfDb(x, lastBarStart - 1.2f, lastBarStart - 0.1f)
+        println("hiphop ending: finished %.2fs, last bar LF before=%.1f 808=%.1f dB, max |x| last 0.5s=%.6f".format(endSec, before, boom, maxAbs))
+        assertTrue("808 한 방: before=$before boom=$boom", boom > before + 8)
+        assertTrue("maxAbs=$maxAbs", maxAbs == 0f)
+    }
+
     @Test fun `데모 코스 A를 힙합으로 - 끝까지 완결되고 Lo-fi보다 저역이 묵직하다`() {
         val hip = renderDemo("demo_A_hiphop", "trip_demo.json", GenrePack.HIPHOP)
         val hipFinished = finishedAt

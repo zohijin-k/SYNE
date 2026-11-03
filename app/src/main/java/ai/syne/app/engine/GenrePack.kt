@@ -38,7 +38,7 @@ internal class Texture(val crackle: Float, val wobble: Float, val hiCutHz: Float
  *
  * 스윙 표기: 'swing' = 홀수 16분(엇박)을 16분 길이의 몇 배만큼 늦추는가. MPC식 % = 50 + swing × 50.
  *
- * 믹스 배열 순서(버스): pad, bass, drums, keys, melody, rich, accent
+ * 믹스 배열 순서(버스): pad, bass, drums, keys, melody, rich, accent, state
  */
 internal enum class GenrePack(
     val id: String,
@@ -54,22 +54,29 @@ internal enum class GenrePack(
     val busScale: FloatArray,
     /** 버스별 1차 로우패스(Hz). 0 = 없음 */
     val busCutHz: FloatArray,
+    /**
+     * 힙합식 상태 소리: 출발 전·인트로·정차·엔딩은 '상태 버스'(어두운 벨 스탭 루프 + 1/8 에코)만,
+     * 출발하면 리버스 심벌 → 다음 마디 첫 박에 킥·808·드럼이 함께 들어오는 비트 드롭. 패드 드론 없음.
+     * false(Lo-fi)면 패드가 깔리고 출발 즉시 킥으로 재시작.
+     */
+    val beatDrop: Boolean = false,
 ) {
     /** Lo-fi: 84 BPM, 스윙 56%, 사인 베이스, pad+로즈, 크랙클·워블·하이컷, 과속 = 낡음 */
     LOFI(
         "lofi", 84, 0.12, Harmony.PAD_RHODES,
         Texture(crackle = 1f, wobble = 1f, hiCutHz = 9_000f), OverLimitFx.WORN, MelodyVoice.EP, bass808 = false,
-        busScale = floatArrayOf(1f, 1f, 1f, 1f, 1f, 1f, 1f),
-        busCutHz = floatArrayOf(1_800f, 1_400f, 0f, 3_500f, 5_000f, 3_000f, 0f),
+        busScale = floatArrayOf(1f, 1f, 1f, 1f, 1f, 1f, 1f, 0f),
+        busCutHz = floatArrayOf(1_800f, 1_400f, 0f, 3_500f, 5_000f, 3_000f, 0f, 0f),
     ),
 
-    /** Hip-hop(붐뱁): 89 BPM, 스윙 58%, 808 글라이드, 벨/피아노·현악 스탭, 텍스처 없음(밝고 선명), 과속 = 깨짐 */
+    /** Hip-hop(붐뱁): 89 BPM, 스윙 58%, 808 글라이드, 벨/피아노·현악 스탭, 텍스처 없음(밝고 선명), 과속 = 깨짐, 비트 드롭 */
     HIPHOP(
         "hiphop", 89, 0.16, Harmony.STABS,
         Texture(crackle = 0f, wobble = 0f, hiCutHz = null), OverLimitFx.CRUSH, MelodyVoice.SYNTH_BELL, bass808 = true,
-        //                    strings bass  drums keys  melody rich  accent
-        busScale = floatArrayOf(0.75f, 1.9f, 1.15f, 0.8f, 1.05f, 0.8f, 1f),
-        busCutHz = floatArrayOf(7_000f, 900f, 0f, 6_000f, 10_000f, 7_000f, 0f),
+        //                    strings bass  drums keys  melody rich  accent state(벨 루프)
+        busScale = floatArrayOf(0.75f, 1.9f, 1.15f, 0.8f, 1.05f, 0.8f, 1f, 1f),
+        busCutHz = floatArrayOf(7_000f, 900f, 0f, 6_000f, 10_000f, 7_000f, 0f, 800f),
+        beatDrop = true,
     ),
     ;
 
