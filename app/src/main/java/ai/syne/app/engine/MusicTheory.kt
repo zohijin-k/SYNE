@@ -4,10 +4,10 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Lo-fi 장르 팩의 음악 상수. 템포는 고정(원칙 2) — 속도는 편성에만 반영한다.
+ * 모든 장르 팩이 공유하는 음악 상수(박자·화성·조향 멜로디). 템포·스윙은 장르 팩(GenrePack)에 있다.
+ * 템포는 장르 안에서 고정(원칙 2) — 속도는 편성에만 반영한다.
  */
 object MusicTheory {
-    const val BPM = 84
     const val BEATS_PER_BAR = 4
     const val STEPS_PER_BEAT = 4
     const val STEPS_PER_BAR = BEATS_PER_BAR * STEPS_PER_BEAT // 16분음표 16개
@@ -21,8 +21,6 @@ object MusicTheory {
     /** 조향 몇 도마다 리드가 한 도수 움직이는가 */
     const val STEER_DEG_PER_DEGREE = 20f
     const val STEER_MAX_DEGREE_OFFSET = 6
-
-    fun samplesPerStep(sampleRate: Int): Double = sampleRate * 60.0 / BPM / STEPS_PER_BEAT
 
     fun midiToHz(midi: Float): Float = 440f * 2f.pow((midi - 69f) / 12f)
 

@@ -70,7 +70,15 @@ class ArrangerTest {
     }
 
     @Test fun `84BPM 16분음표 길이`() {
-        assertEquals(7875.0, MusicTheory.samplesPerStep(44_100), 1e-9)
-        assertEquals(60.0 / 84 / 4 * 48_000, MusicTheory.samplesPerStep(48_000), 1e-9)
+        assertEquals(7875.0, GenrePack.LOFI.samplesPerStep(44_100), 1e-9)
+        assertEquals(60.0 / 84 / 4 * 48_000, GenrePack.LOFI.samplesPerStep(48_000), 1e-9)
+    }
+
+    @Test fun `힙합 팩은 89BPM 스윙 58퍼센트`() {
+        assertEquals(89, GenrePack.HIPHOP.bpm)
+        assertEquals(58, GenrePack.HIPHOP.swingPercent)
+        assertEquals(60.0 / 89 / 4 * 48_000, GenrePack.HIPHOP.samplesPerStep(48_000), 1e-9)
+        assertEquals(GenrePack.HIPHOP, GenrePack.of("hiphop"))
+        assertEquals(GenrePack.LOFI, GenrePack.of("ambient")) // 사운드팩이 없는 장르는 Lo-fi로
     }
 }

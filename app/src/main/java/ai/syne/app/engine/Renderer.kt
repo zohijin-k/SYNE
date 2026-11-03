@@ -54,6 +54,8 @@ internal class Renderer(
     private val sr: Int,
     private val kit: DrumKit,
     private val sink: RendererSink,
+    /** 장르 팩: 템포·스윙·리듬 섹션만 다르다. 멜로디·화성·곡 구조·운전 반응은 공통 */
+    val pack: GenrePack = GenrePack.LOFI,
 ) {
     companion object {
         const val BLOCK = 1024
@@ -87,7 +89,6 @@ internal class Renderer(
         private const val WORN_WOBBLE = 6.67f // ±0.3% × 6.67 ≈ ±2%
         private const val WORN_CRACKLE = 4f // +12dB
         private const val REVERB_WET = 0.55f
-        private const val SWING = 0.12
     }
 
     // ---------------- 제어 입력 ----------------
@@ -115,7 +116,7 @@ internal class Renderer(
         private set
 
     // ---------------- 시간 ----------------
-    private val samplesPerStep = MusicTheory.samplesPerStep(sr)
+    private val samplesPerStep = pack.samplesPerStep(sr)
     private val samplesPerBar = samplesPerStep * MusicTheory.STEPS_PER_BAR
     private val beatSamples = (samplesPerStep * MusicTheory.STEPS_PER_BEAT).toInt()
     private val barSec = (samplesPerBar / sr).toFloat()
@@ -125,7 +126,7 @@ internal class Renderer(
     private var step = -1L
     var bar = -1
         private set
-    private val swingSamples = (samplesPerStep * SWING).toInt()
+    private val swingSamples = (samplesPerStep * pack.swing).toInt()
 
     // ---------------- 편성 ----------------
     private val arranger = Arranger()
@@ -175,6 +176,12 @@ internal class Renderer(
     private val drumVoices = Array(12) { SampleVoice() }
     private val accentVoices = Array(8) { SampleVoice() }
 
+    /** 808(힙합): 코드 루트·5도·옥타브 음을 미리 합성해 둔다(렌더 루프에서 할당 없음) */
+    private val bass808Samples: Map<Int, FloatArray> = if (!pack.bass808) emptyMap() else
+        MusicTheory.PROGRESSION.flatMap { c -> listOf(c.bassMidi - 12, c.bassMidi - 5, c.bassMidi) }.toSet()
+            .associateWith { DrumKit.synth808(sr, it, 1.5f) }
+    private val bass808Voices = Array(3) { SampleVoice() }
+
     /** 테이프 '뒤'에 더하는 소리(무음 중에도 들려야 하는 리버스 심벌) */
     private val riser = kit.reverseCymbal(sr, beatSamples.toFloat() / sr)
     private val postVoice = SampleVoice()
@@ -199,7 +206,7 @@ internal class Renderer(
 
     private val reverb = StereoReverb(sr)
     private val tape = TapeDeck(sr)
-    private val crackle = Crackle(sr, seed = 0x5EED)
+    private val crackle = Crackle(sr, seed = 0x5EED).also { it.level = pack.vinyl }
 
     /** LP 크랙클 양(0~1). 기본 1, 측정 테스트에서는 0 */
     var vinyl: Float
@@ -337,7 +344,7 @@ internal class Renderer(
             val l = busL[b]
             val r = busR[b]
             busLp[b]?.process(l, r, n)
-            val level = BUS_LEVEL[b]
+            val level = BUS_LEVEL[b] * when (b) { B_PAD, B_RICH -> pack.padScale; B_BASS -> pack.bassScale; else -> 1f }
             val send = SEND[b]
             for (k in 0 until n) {
                 g += (t - g) * busK
@@ -440,6 +447,7 @@ internal class Renderer(
         for (v in padVoices) v.render(busL[B_PAD], busR[B_PAD], off, len)
         for (v in richVoices) v.render(busL[B_RICH], busR[B_RICH], off, len)
         for (v in bassVoices) v.render(busL[B_BASS], busR[B_BASS], off, len)
+        for (v in bass808Voices) v.render(busL[B_BASS], busR[B_BASS], off, len)
         for (v in drumVoices) v.render(busL[B_DRUMS], busR[B_DRUMS], off, len)
         for (v in keysVoices) v.render(busL[B_KEYS], busR[B_KEYS], off, len)
         for (v in melodyVoices) v.render(busL[B_MELODY], busR[B_MELODY], off, len)
@@ -578,27 +586,8 @@ internal class Renderer(
             drum(kit.kick, 1f)
         }
 
-        if (bassOn) {
-            val root = chord.bassMidi
-            when (s) {
-                0 -> bass(root, 0.95f, stepLen * 5)
-                7 -> bass(root, 0.65f, stepLen * 2, swing)
-                10 -> bass(root + 7, 0.8f, stepLen * 3)
-                14 -> bass(root + 12, 0.5f, stepLen)
-            }
-        }
-
-        if (drumsOn) {
-            when (s) {
-                0 -> drum(kit.kick, 0.95f)
-                7 -> drum(kit.kick, 0.6f, delay = swing)
-                10 -> drum(kit.kick, 0.85f)
-                4, 12 -> drum(kit.snare, 0.85f)
-                15 -> drum(kit.snare, 0.15f, delay = swing)
-            }
-            if (s % 2 == 0) drum(kit.hat, if (s % 4 == 0) 0.75f else 0.55f, pan = 0.15f)
-            else if (climax) drum(kit.hat, 0.3f, pan = -0.15f, delay = swing)
-        }
+        if (bassOn) bassStep(s, stepLen, swing)
+        if (drumsOn) drumStep(s, swing, climax)
 
         // 방향지시등: 16분 하이햇 + 오프비트 오픈햇, 깜빡이 방향으로 좌우 100%
         if (turn != TurnSignal.OFF) {
@@ -607,19 +596,13 @@ internal class Renderer(
             if (s % 4 == 2) accent(kit.openHat, 0.55f, pan, 0)
         }
 
-        // 로즈 컴핑: 길게 눌러 주는 화음 (1박, 2박 엇박, 3박 엇박)
+        // 로즈 컴핑: Lo-fi는 길게 눌러 주는 화음, 힙합은 짧게 자른 '찹' 화음
         if (Layer.KEYS in layers && !stopHold) {
-            val (gateSteps, vel) = when (s) {
-                0 -> 6 to 0.5f
-                6 -> 3 to 0.38f
-                10 -> 5 to 0.44f
-                14 -> if (climax) 2 to 0.32f else 0 to 0f
-                else -> 0 to 0f
-            }
+            val (gateSteps, vel) = keysHit(s, climax)
             if (gateSteps > 0) {
                 chord.keys.forEachIndexed { idx, midi ->
                     alloc(keysVoices).noteOn(
-                        midi.toFloat(), vel, -0.15f + 0.1f * idx, swing + idx * 60, stepLen * gateSteps, rhodesPatch, clock,
+                        midi.toFloat(), vel, -0.15f + 0.1f * idx, (if (s % 2 == 1) swing else 0) + idx * 60, stepLen * gateSteps, rhodesPatch, clock,
                     )
                 }
             }
@@ -682,7 +665,84 @@ internal class Renderer(
     }
 
     private fun bass(midi: Int, vel: Float, gate: Int, delay: Int = 0) {
-        alloc(bassVoices).noteOn(midi.toFloat(), vel, 0f, delay, gate, bassPatch, clock)
+        if (pack.bass808) {
+            // 808: 한 옥타브 아래. 같은 음역의 이전 808과 겹치지 않게 가장 오래된 목소리를 재사용
+            val sample = bass808Samples[midi - 12] ?: bass808Samples[midi] ?: return
+            alloc(bass808Voices).trigger(sample, vel, 0f, delay, clock)
+        } else {
+            alloc(bassVoices).noteOn(midi.toFloat(), vel, 0f, delay, gate, bassPatch, clock)
+        }
+    }
+
+    // ---------------- 장르별 리듬 섹션 ----------------
+
+    /** 베이스 리듬 */
+    private fun bassStep(s: Int, stepLen: Int, swing: Int) {
+        val root = chord.bassMidi
+        when (pack) {
+            GenrePack.LOFI -> when (s) {
+                0 -> bass(root, 0.95f, stepLen * 5)
+                7 -> bass(root, 0.65f, stepLen * 2, swing)
+                10 -> bass(root + 7, 0.8f, stepLen * 3)
+                14 -> bass(root + 12, 0.5f, stepLen)
+            }
+            // 808은 킥을 따라간다: 1박 루트(길게) · 3박 엇박 루트 · 4박 엇박 5도
+            GenrePack.HIPHOP -> when (s) {
+                0 -> bass(root, 1f, 0)
+                10 -> bass(root, 0.8f, 0)
+                13 -> bass(root + 7, 0.6f, 0, swing)
+            }
+        }
+    }
+
+    /** 드럼 패턴 */
+    private fun drumStep(s: Int, swing: Int, climax: Boolean) {
+        when (pack) {
+            GenrePack.LOFI -> {
+                when (s) {
+                    0 -> drum(kit.kick, 0.95f)
+                    7 -> drum(kit.kick, 0.6f, delay = swing)
+                    10 -> drum(kit.kick, 0.85f)
+                    4, 12 -> drum(kit.snare, 0.85f)
+                    15 -> drum(kit.snare, 0.15f, delay = swing)
+                }
+                if (s % 2 == 0) drum(kit.hat, if (s % 4 == 0) 0.75f else 0.55f, pan = 0.15f)
+                else if (climax) drum(kit.hat, 0.3f, pan = -0.15f, delay = swing)
+            }
+            // 붐뱁: 묵직한 킥(1박·3박 엇박·4박 직전), 스네어는 2·4박 정박, 고스트 스네어와 스윙 걸린 햇
+            GenrePack.HIPHOP -> {
+                when (s) {
+                    0 -> drum(kit.kick, 1f)
+                    10 -> drum(kit.kick, 0.9f)
+                    13 -> drum(kit.kick, 0.55f, delay = swing)
+                    4, 12 -> drum(kit.snare, 1f)
+                    7 -> drum(kit.snare, 0.16f, pan = -0.1f, delay = swing)
+                    15 -> drum(kit.snare, 0.2f, pan = 0.1f, delay = swing)
+                }
+                // 8분 햇(정박 강·약), 클라이맥스엔 엇박 16분 햇이 스윙으로 더해진다. 2마디마다 4박 엇박 오픈햇
+                if (s % 2 == 0) drum(kit.hat, if (s % 4 == 0) 0.7f else 0.45f, pan = 0.2f)
+                else if (climax) drum(kit.hat, 0.28f, pan = -0.2f, delay = swing)
+                if (s == 14 && bar % 2 == 1) drum(kit.openHat, 0.35f, pan = 0.25f)
+            }
+        }
+    }
+
+    /** keys 화음: (길이(16분 수), 세기). 0이면 치지 않는다 */
+    private fun keysHit(s: Int, climax: Boolean): Pair<Int, Float> = when (pack) {
+        GenrePack.LOFI -> when (s) { // 1박, 2박 엇박, 3박 엇박
+            0 -> 6 to 0.5f
+            6 -> 3 to 0.38f
+            10 -> 5 to 0.44f
+            14 -> if (climax) 2 to 0.32f else 0 to 0f
+            else -> 0 to 0f
+        }
+        GenrePack.HIPHOP -> when (s) { // 짧은 찹: 1박, 2박 엇박(스윙), 3박 엇박
+            0 -> 3 to 0.48f
+            7 -> 2 to 0.36f
+            11 -> 2 to 0.4f
+            15 -> if (climax) 1 to 0.3f else 0 to 0f
+            else -> 0 to 0f
+        }
     }
 
     private fun drum(sample: FloatArray, vel: Float, pan: Float = 0f, delay: Int = 0) {

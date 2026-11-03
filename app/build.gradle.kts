@@ -81,4 +81,5 @@ dependencies {
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303") // 데모 코스(JSON) 오프라인 렌더 테스트용
 }

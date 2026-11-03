@@ -62,7 +62,7 @@ class SyneApp : Application() {
 /** 장르 팩 */
 enum class Genre(val id: String, val label: String, val mood: String, val bpm: String, val available: Boolean) {
     LOFI("lofi", "Lo-fi", "Warm · Laid-back", "84 BPM", true),
-    HIPHOP("hiphop", "Hip-hop", "Boom-bap · 808", "89 BPM", false),
+    HIPHOP("hiphop", "Hip-hop", "Boom-bap · 808", "89 BPM", true),
     AMBIENT("ambient", "Ambient", "Airy · Cinematic", "준비 중", false),
     ;
 

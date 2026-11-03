@@ -114,7 +114,8 @@ class SoundEngine(context: Context) {
         var endRequestedAt = Long.MAX_VALUE
         var lastDestination: DestinationRef? = null
         val source = signals?.source?.value?.name ?: "NONE"
-        val renderer = Renderer(sr, DrumKit.load(assets, sr), object : RendererSink {
+        val pack = GenrePack.of(songGenre)
+        val renderer = Renderer(sr, DrumKit.load(assets, sr, pack), object : RendererSink {
             override fun onBar(info: BarInfo) {
                 _state.update {
                     it.copy(
@@ -142,10 +143,10 @@ class SoundEngine(context: Context) {
                 recent.addLast(midi)
                 recorder.addNote(NoteRow(tSec, midi, durSec))
             }
-        })
+        }, pack)
         val out = FloatArray(block * 2)
         val dt = block.toFloat() / sr
-        SyneLog.i("SoundEngine start: ${sr}Hz, block=$block, ${MusicTheory.BPM}BPM, source=$source")
+        SyneLog.i("SoundEngine start: ${sr}Hz, block=$block, ${pack.id} ${pack.bpm}BPM swing ${pack.swingPercent}%, source=$source")
         _state.value = EngineState(playing = true, sampleRate = sr, ducked = ducked, muted = muted)
 
         try {

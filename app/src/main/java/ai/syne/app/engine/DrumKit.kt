@@ -13,6 +13,7 @@ import kotlin.random.Random
  * 드럼 샘플 3종(kick·snare·hat) + 방향지시등용 오픈햇.
  * assets/drums/{kick,snare,hat,openhat}.wav (CC0 권장, 16bit PCM 또는 32bit float)가 있으면 그것을,
  * 없으면 합성한 샘플을 쓴다. 엔진 시작 시 1회 준비하고 렌더 루프에서는 읽기만 한다.
+ * 힙합(붐뱁)은 assets/drums/hiphop/ 를 먼저 보고, 없으면 묵직한 킥·크랙 있는 스네어를 합성한다.
  */
 internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: FloatArray, val openHat: FloatArray) {
 
@@ -20,26 +21,85 @@ internal class DrumKit(val kick: FloatArray, val snare: FloatArray, val hat: Flo
     fun reverseCymbal(sampleRate: Int, seconds: Float): FloatArray = synthReverseCymbal(sampleRate, seconds)
 
     companion object {
-        fun load(assets: AssetManager, sampleRate: Int): DrumKit {
+        fun load(assets: AssetManager, sampleRate: Int, pack: GenrePack = GenrePack.LOFI): DrumKit {
+            val dir = if (pack == GenrePack.HIPHOP) "drums/hiphop" else "drums"
             fun pick(name: String, synth: () -> FloatArray): FloatArray {
                 val loaded = runCatching {
-                    assets.open("drums/$name.wav").use { WavReader.read(it.readBytes(), sampleRate) }
+                    assets.open("$dir/$name.wav").use { WavReader.read(it.readBytes(), sampleRate) }
                 }.getOrNull()
-                if (loaded != null) SyneLog.i("drum '$name' ← assets (${loaded.size} samples)")
+                if (loaded != null) SyneLog.i("drum '$dir/$name' ← assets (${loaded.size} samples)")
                 return loaded ?: synth()
             }
+            val base = synth(sampleRate, pack)
             return DrumKit(
-                kick = pick("kick") { synthKick(sampleRate) },
-                snare = pick("snare") { synthSnare(sampleRate) },
-                hat = pick("hat") { synthHat(sampleRate, 0.05f) },
-                openHat = pick("openhat") { synthHat(sampleRate, 0.28f) },
+                kick = pick("kick") { base.kick },
+                snare = pick("snare") { base.snare },
+                hat = pick("hat") { base.hat },
+                openHat = pick("openhat") { base.openHat },
             )
         }
 
         /** 에셋 없이 합성 드럼만으로 만든 킷(테스트·오프라인 렌더용) */
-        fun synth(sampleRate: Int) = DrumKit(
-            synthKick(sampleRate), synthSnare(sampleRate), synthHat(sampleRate, 0.05f), synthHat(sampleRate, 0.28f),
-        )
+        fun synth(sampleRate: Int, pack: GenrePack = GenrePack.LOFI) = when (pack) {
+            GenrePack.LOFI -> DrumKit(synthKick(sampleRate), synthSnare(sampleRate), synthHat(sampleRate, 0.05f), synthHat(sampleRate, 0.28f))
+            GenrePack.HIPHOP -> DrumKit(synthBoomBapKick(sampleRate), synthBoomBapSnare(sampleRate), synthHat(sampleRate, 0.045f), synthHat(sampleRate, 0.32f))
+        }
+
+        /**
+         * 808 베이스 한 음: 사인 + 시작 순간의 피치 드롭(+1옥타브 → 목표, 약 40ms) + 긴 지수 감쇠 + 부드러운 포화.
+         * 감쇠는 [lengthSec] 안에서 끝나도록(다음 음과 겹침 최소화) 맞춘다.
+         */
+        fun synth808(sr: Int, midi: Int, lengthSec: Float = 0.9f): FloatArray {
+            val n = (lengthSec * sr).toInt()
+            val f0 = MusicTheory.midiToHz(midi.toFloat())
+            var phase = 0.0
+            val decay = 4.2f / lengthSec
+            return FloatArray(n) { i ->
+                val t = i.toFloat() / sr
+                val f = f0 * (1f + 1f * exp(-t * 55f))
+                phase += f / sr
+                val atk = (i / (0.003f * sr)).coerceAtMost(1f)
+                val rel = ((n - i) / (0.02f * sr)).coerceAtMost(1f) // 끝 20ms 페이드(클릭 방지)
+                val x = sin(2 * PI * phase).toFloat() * exp(-t * decay) * atk * rel
+                softClip(x * 1.8f) * 0.85f
+            }
+        }
+
+        /** 붐뱁 킥: 낮은 몸통(42Hz까지 내려가는 피치) + 길게 남는 저역 + 단단한 클릭, 살짝 포화 */
+        private fun synthBoomBapKick(sr: Int): FloatArray {
+            val n = (0.6f * sr).toInt()
+            var phase = 0.0
+            val rnd = Random(3)
+            return FloatArray(n) { i ->
+                val t = i.toFloat() / sr
+                val f = 42f + 140f * exp(-t * 26f)
+                phase += f / sr
+                val body = sin(2 * PI * phase).toFloat() * exp(-t * 4.6f)
+                val punch = sin(2 * PI * phase * 2).toFloat() * exp(-t * 38f) * 0.35f
+                val click = if (i < sr / 300) (rnd.nextFloat() * 2f - 1f) * 0.45f * (1f - i * 300f / sr) else 0f
+                softClip((body + punch + click) * 1.9f)
+            }
+        }
+
+        /** 붐뱁 스네어: 밝은 노이즈 크랙 + 200Hz 몸통 + 짧은 잔향 꼬리 */
+        private fun synthBoomBapSnare(sr: Int): FloatArray {
+            val n = (0.32f * sr).toInt()
+            val rnd = Random(19)
+            var hp = 0f
+            var prev = 0f
+            var lp = 0f
+            return FloatArray(n) { i ->
+                val t = i.toFloat() / sr
+                val noise = rnd.nextFloat() * 2f - 1f
+                hp = 0.9f * (hp + noise - prev)
+                prev = noise
+                lp += 0.7f * (hp - lp)
+                val crack = lp * (exp(-t * 26f) * 0.95f + exp(-t * 7f) * 0.18f)
+                val body = sin(2 * PI * 200.0 * t).toFloat() * exp(-t * 28f) * 0.6f +
+                    sin(2 * PI * 330.0 * t).toFloat() * exp(-t * 40f) * 0.25f
+                softClip((crack + body) * 1.15f)
+            }
+        }
 
         private fun synthReverseCymbal(sr: Int, seconds: Float): FloatArray {
             val n = (seconds * sr).toInt()
