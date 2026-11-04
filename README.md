@@ -8,7 +8,7 @@
 
 <p>
   <img src="docs/images/driving.jpg" width="49%" alt="주행 화면" />
-  <img src="docs/images/track.jpg" width="49%" alt="트랙 상세" />
+  <img src="docs/images/track.jpg" width="49%" alt="도착 화면" />
 </p>
 
 ---
@@ -73,8 +73,8 @@
 | 정차: 장르 선택 | 보관함: 코스 앨범 |
 |---|---|
 | ![홈](docs/images/home.jpg) | ![보관함](docs/images/library.jpg) |
-| **앨범: 같은 코스의 Vol.n** | **주행 화면 (파동 정지 그래픽, 무터치)** |
-| ![앨범](docs/images/album.jpg) | ![주행](docs/images/driving.jpg) |
+| **도착: 오늘의 주행이 작품이 되는 순간** | **주행 화면 (궤도 정지 그래픽, 무터치)** |
+| ![도착](docs/images/track.jpg) | ![주행](docs/images/driving.jpg) |
 
 > 화면은 Pleos Connect 에뮬레이터에서 데모 주행(Replay)으로 캡처했습니다. 지명은 데모용 가상 데이터입니다.
 
