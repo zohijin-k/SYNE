@@ -78,10 +78,6 @@
 
 > 화면은 Pleos Connect 에뮬레이터에서 데모 주행(Replay)으로 캡처했습니다. 지명은 데모용 가상 데이터입니다.
 
-콘셉트 이미지와 실제 주행 화면 — 주행 중에는 운전자 주의 분산 기준이 우선이라 속도·버튼·진행바를 모두 뺐습니다.
-
-![콘셉트 vs 주행 화면](docs/images/concept_vs_driving.jpg)
-
 ## 기술 스택
 
 - **Kotlin**, Jetpack **Compose**(Material 3, 공통 디자인 시스템 `core/design` — Pretendard, 차량/모바일 글자·간격 스케일), Coroutines/Flow — minSdk 28, targetSdk 35, JDK 17, AGP 8.13
