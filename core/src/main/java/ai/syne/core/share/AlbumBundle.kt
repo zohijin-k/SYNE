@@ -14,7 +14,8 @@ import java.util.zip.ZipOutputStream
  *
  * 차량에서 만든 곡(앨범의 Vol 하나)을 모바일에서도 **같은 곡으로** 알아보도록 전역 고유 ID를 쓴다.
  *  - track uid = "trk-<곡 시작 시각 ms>-<차량 기기 태그>"  (차량 DB id는 기기마다 달라 쓰지 않는다)
- *  - album uid = "alb-<코스 키 해시>"                       (같은 코스 = 같은 앨범)
+ *  - album uid = "alb-<차량 기기 태그>-<코스 키 해시>"      (같은 차량의 같은 코스 = 같은 앨범)
+ *    코스 키에는 차량 DB의 장소 번호가 들어가 차량마다 다른 코스가 같은 키를 가질 수 있어 기기 태그로 구분한다.
  * 좌표는 담지 않는다(원칙 3). 장소는 화면에 이미 보이는 이름(코스 이름)만.
  *
  * 번들 파일(.syne) = zip: manifest.json + covers/<uid>.jpg + audio/<uid>.m4a
@@ -70,6 +71,12 @@ data class BundleManifest(val schema: Int, val createdAt: Long, val source: Stri
 object AlbumBundle {
     const val EXT = "syne"
     private const val MANIFEST = "manifest.json"
+
+    fun albumUid(deviceTag: String, courseKey: String): String = "alb-$deviceTag-${Integer.toHexString(courseKey.hashCode())}"
+
+    /** manifest가 가리키는 파일은 [read]가 푸는 covers/·audio/ 바로 아래만 허용한다(그 밖의 경로는 파일 없음으로 본다). */
+    private val MEDIA_PATH = Regex("(covers|audio)/[A-Za-z0-9._-]+")
+    private fun mediaPath(path: String?): String? = path?.takeIf { MEDIA_PATH.matches(it) && !it.endsWith("/..") && !it.endsWith("/.") }
 
     // ---------------- JSON ----------------
 
@@ -133,7 +140,7 @@ object AlbumBundle {
             notes = ints(j.optJSONArray("notes")),
             timeline = if (tl == null) emptyList() else List(tl.length()) { i -> tl.getJSONObject(i).let { TimelineEvent(it.getInt("t"), it.getString("kind"), it.getString("label")) } },
             tags = strs(j.optJSONArray("tags")),
-            coverFile = optStr("cover"), audioFile = optStr("audio"),
+            coverFile = mediaPath(optStr("cover")), audioFile = mediaPath(optStr("audio")),
             audioSec = if (j.isNull("audioSec")) null else j.optDouble("audioSec").toFloat(),
             edit = j.optJSONObject("edit")?.let(::editFrom),
             timeZone = if (j.has("timeZone")) j.optString("timeZone").ifEmpty { null } else null,

@@ -61,8 +61,8 @@ class LibraryStore(context: Context) {
     /** 번들 가져오기. @return 새로 들어온 곡 수(덮어쓴 곡 제외) */
     suspend fun import(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         _bundle.value = _bundle.value.copy(state = SyncState.WORKING, message = null)
+        val tmp = File(app.cacheDir, "import-${System.currentTimeMillis()}").apply { mkdirs() }
         runCatching {
-            val tmp = File(app.cacheDir, "import-${System.currentTimeMillis()}").apply { mkdirs() }
             val manifest = app.contentResolver.openInputStream(uri)?.use { AlbumBundle.read(it, tmp) } ?: error("파일을 열 수 없어요")
             val known = _tracks.value.associateBy { it.uid }.toMutableMap()
             val edits = _edits.value.toMutableMap()
@@ -78,12 +78,19 @@ class LibraryStore(context: Context) {
                 if (t.uid !in known) added++
                 // 편집: 더 나중에 고친 쪽을 쓴다(휴대폰에서 더 최근에 고친 메모·즐겨찾기는 지켜진다)
                 EditRules.merge(edits[t.uid], t.edit)?.let { edits[t.uid] = it }
-                known[t.uid] = t.copy(coverFile = move(t.coverFile), audioFile = move(t.audioFile), edit = null)
+                // 새 번들에 파일이 빠져 있으면 전에 가져온 커버·하이라이트를 그대로 쓴다
+                val before = known[t.uid]
+                known[t.uid] = t.copy(
+                    coverFile = move(t.coverFile) ?: before?.coverFile,
+                    audioFile = move(t.audioFile) ?: before?.audioFile,
+                    audioSec = t.audioSec ?: before?.audioSec,
+                    edit = null,
+                )
             }
-            tmp.deleteRecursively()
             val list = known.values.sortedByDescending { it.startedAt }
             val now = System.currentTimeMillis()
-            index.writeText(
+            replaceFile(
+                index,
                 JSONObject().put("lastImportAt", now).put("source", manifest.source)
                     .put("tracks", JSONArray().apply { list.forEach { put(AlbumBundle.trackJson(it)) } }).toString(),
             )
@@ -91,7 +98,8 @@ class LibraryStore(context: Context) {
             writeEdits(edits)
             _bundle.value = SyncStatus("번들 파일", SyncState.DONE, now, manifest.source)
             added
-        }.onFailure { _bundle.value = SyncStatus("번들 파일", SyncState.ERROR, _bundle.value.lastAt, it.message ?: "가져오기 실패") }
+        }.also { tmp.deleteRecursively() }
+            .onFailure { _bundle.value = SyncStatus("번들 파일", SyncState.ERROR, _bundle.value.lastAt, it.message ?: "가져오기 실패") }
     }
 
     fun file(rel: String?): File? = rel?.let { File(root, it) }?.takeIf { it.exists() }
@@ -118,10 +126,14 @@ class LibraryStore(context: Context) {
     private fun writeEdits(m: Map<String, UserEdit>) {
         val o = JSONObject()
         m.forEach { (uid, e) -> o.put(uid, AlbumBundle.editJson(e)) }
-        // 임시 파일에 쓴 뒤 바꿔치기(쓰는 도중 앱이 꺼져도 기존 편집이 깨지지 않게)
-        val tmp = File(root, "edits.json.tmp")
-        tmp.writeText(o.toString())
-        tmp.renameTo(editsFile)
+        replaceFile(editsFile, o.toString())
         _edits.value = m
+    }
+
+    /** 임시 파일에 쓴 뒤 바꿔치기(쓰는 도중 앱이 꺼져도 기존 보관함·편집이 깨지지 않게) */
+    private fun replaceFile(target: File, text: String) {
+        val tmp = File(root, "${target.name}.tmp")
+        tmp.writeText(text)
+        check(tmp.renameTo(target)) { "${target.name} 저장 실패" }
     }
 }
