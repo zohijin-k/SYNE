@@ -334,7 +334,7 @@ class TripRepository(private val context: Context, private val db: SyneDatabase)
             val cover = file(t.coverPath)?.also { files["covers/$uid.jpg"] = it }
             val audio = file(t.highlightPath)?.also { files["audio/$uid.m4a"] = it }
             SharedTrack(
-                uid = uid, albumUid = "alb-" + Integer.toHexString(album.courseKey.hashCode()), albumName = album.name, albumKind = album.kind,
+                uid = uid, albumUid = AlbumBundle.albumUid(deviceTag, album.courseKey), albumName = album.name, albumKind = album.kind,
                 volume = t.volume, genre = t.genre, startedAt = t.startedAt, endedAt = t.endedAt, songSec = t.songSec,
                 distanceM = samples.sumOf { it.speedKmh / 3.6 }.toInt(), smoothness = t.avgSmoothness.toInt(), hardBrakes = t.hardBrakes,
                 completed = t.completed,

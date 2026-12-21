@@ -2,7 +2,10 @@ package ai.syne.core.share
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -60,5 +63,23 @@ class AlbumBundleTest {
         assertTrue(tl.any { it.kind == TimelineEvent.STOP && it.tSec == 30 })
         assertEquals(2, tl.count { it.kind == TimelineEvent.SECTION })
         assertEquals(TimelineEvent.ARRIVE, tl.last().kind)
+    }
+
+    @Test
+    fun `차량이 다르면 코스 번호가 같아도 다른 앨범이다`() {
+        val key = "course:1>2"
+        assertEquals(AlbumBundle.albumUid("aaaaaa", key), AlbumBundle.albumUid("aaaaaa", key))
+        assertNotEquals(AlbumBundle.albumUid("aaaaaa", key), AlbumBundle.albumUid("bbbbbb", key))
+        assertNotEquals(AlbumBundle.albumUid("aaaaaa", key), AlbumBundle.albumUid("aaaaaa", "course:2>1"))
+    }
+
+    @Test
+    fun `manifest의 파일 경로는 covers와 audio 바로 아래만 받는다`() {
+        fun cover(path: String) = AlbumBundle.trackFrom(
+            JSONObject("""{"uid":"u","albumUid":"a","albumName":"n","volume":1,"genre":"lofi","startedAt":1,"endedAt":2,"songSec":3}""").put("cover", path),
+        ).coverFile
+        assertEquals("covers/trk-1-abc123.jpg", cover("covers/trk-1-abc123.jpg"))
+        listOf("../../files/library/edits.json", "covers/../../edits.json", "covers/..", "/etc/hosts", "index.json", "covers/a/b.jpg")
+            .forEach { assertNull(it, cover(it)) }
     }
 }
