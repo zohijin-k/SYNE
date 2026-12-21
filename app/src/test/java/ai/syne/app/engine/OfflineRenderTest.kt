@@ -119,12 +119,21 @@ class OfflineRenderTest {
         }
     }
 
-    @Test fun `급제동은 1초 안에 테이프 스톱으로 거의 무음이 된다`() {
+    private fun brakeMinimum(x: FloatArray): Double {
+        // 18초 제동 입력 기준. 각 측정창의 시작 시각을 50ms씩 이동한다.
+        val windows = (0..30).map { rmsDb(x, 18f + it * 0.05f, 18.25f + it * 0.05f) }
+        val first = windows.indexOfFirst { it <= -60.0 }
+        assertTrue("first quiet window index=$first", first in 0..25)
+        println("first 250ms window <= -60dB starts at +${first * 50}ms")
+        return windows.min()
+    }
+
+    @Test fun `급제동 후 1250ms 이내에 시작하는 250ms 구간이 -60dB 이하로 내려간다`() {
         val x = render("hard_brake", 28f, cruiseThen(18f) { t ->
             Frame((50f - 22f * t).coerceAtLeast(10f), true) // 약 6 m/s²
         })
         val before = rmsDb(x, 15f, 17.5f)
-        val gap = (0..30).minOf { rmsDb(x, 18f + it * 0.05f, 18.25f + it * 0.05f) } // 18~19.75초 사이 가장 조용한 0.25초
+        val gap = brakeMinimum(x)
         val back = rmsDb(x, 23f, 26f) // 리버스 심벌 → 다음 마디 첫 박 스핀업 이후
         println("hard brake: before=%.1f dB, quietest=%.1f dB, after restart=%.1f dB".format(before, gap, back))
         assertTrue("before=$before gap=$gap", gap < before - 25)
@@ -199,7 +208,7 @@ class OfflineRenderTest {
             Frame((50f - 22f * t).coerceAtLeast(10f), true)
         })
         val before = rmsDb(x, 15f, 17.5f)
-        val gap = (0..30).minOf { rmsDb(x, 18f + it * 0.05f, 18.25f + it * 0.05f) }
+        val gap = brakeMinimum(x)
         val back = rmsDb(x, 23f, 26f)
         println("hiphop hard brake: before=%.1f quietest=%.1f after=%.1f dB".format(before, gap, back))
         assertTrue("before=$before gap=$gap", gap < before - 25)
