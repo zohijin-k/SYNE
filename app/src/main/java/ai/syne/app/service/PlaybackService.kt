@@ -25,10 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -47,6 +44,7 @@ class PlaybackService : Service() {
     private lateinit var audioManager: AudioManager
     private var focusRequest: AudioFocusRequest? = null
     private var playing = false
+    private var completion: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var focusDuck = false
     private var guidanceDuck = false
@@ -69,6 +67,7 @@ class PlaybackService : Service() {
     }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (focusRequest == null) return@OnAudioFocusChangeListener
         val engine = syneApp.engine
         SyneLog.d("audio focus change=$change")
         when (change) {
@@ -140,11 +139,10 @@ class PlaybackService : Service() {
         playing = true
         audioManager.registerAudioPlaybackCallback(playbackCallback, null)
         val engine = syneApp.engine
-        engine.start(syneApp.signals, syneApp.genre.value.id)
-        // 엔딩까지 끝나 엔진이 스스로 멈추면 서비스도 정리(저장은 SyneApp이 맡음)
-        scope.launch {
-            engine.state.map { it.playing }.filter { it }.first()
-            engine.state.map { it.playing }.drop(1).filter { !it }.first()
+        val session = engine.start(syneApp.signals, syneApp.genre.value.id)
+        // 초기화 오류처럼 playing=true를 거치지 않는 종료도 이 세션에서만 처리한다.
+        completion = scope.launch {
+            session.join()
             if (playing) {
                 SyneLog.i("곡 종료 → 재생 서비스 정리")
                 stopPlayback()
@@ -153,10 +151,13 @@ class PlaybackService : Service() {
     }
 
     private fun stopPlayback() {
+        completion?.cancel()
+        completion = null
         playing = false
         runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
         syneApp.engine.stop()
         focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        focusRequest = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -164,10 +165,9 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         scope.cancel()
         runCatching { audioManager.unregisterAudioPlaybackCallback(playbackCallback) }
-        if (playing) {
-            syneApp.engine.stop()
-            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        }
+        if (playing) syneApp.engine.stop()
+        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        focusRequest = null
         super.onDestroy()
     }
 

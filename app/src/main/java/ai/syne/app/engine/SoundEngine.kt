@@ -58,29 +58,20 @@ class SoundEngine(context: Context) {
     /** 곡이 끝났을 때(완결 또는 중단) 오디오 스레드에서 호출. 주행한 적이 없는 곡은 넘기지 않는다. */
     @Volatile var onSongFinished: ((TripResult) -> Unit)? = null
 
-    @Volatile private var signals: VehicleSignals? = null
-    @Volatile private var genre: String = "lofi"
     private val main = Handler(Looper.getMainLooper())
-    @Volatile private var stopRequested = false
     @Volatile private var ducked = false
     @Volatile private var muted = false
-    private var thread: Thread? = null
+    private val queue = PlaybackQueue { SyneLog.e("Audio output failed", it) }
 
-    @Synchronized
-    fun start(signals: VehicleSignals, genre: String = "lofi") {
-        this.signals = signals
-        this.genre = genre
-        if (thread?.isAlive == true && !stopRequested) return
-        thread?.join(500)
-        stopRequested = false
-        thread = Thread(::runLoop, "SYNE-audio").also { it.start() }
+    fun start(signals: VehicleSignals, genre: String = "lofi") = queue.start { stopping ->
+        try {
+            runLoop(signals, genre, stopping)
+        } finally {
+            _state.value = EngineState(ducked = ducked, muted = muted)
+        }
     }
 
-    /** 짧게 페이드아웃한 뒤 오디오 스레드가 스스로 종료한다(중단 곡으로 저장). 호출 스레드를 막지 않는다. */
-    @Synchronized
-    fun stop() {
-        stopRequested = true
-    }
+    fun stop() = queue.stop()
 
     fun setDucked(value: Boolean) {
         ducked = value
@@ -92,28 +83,20 @@ class SoundEngine(context: Context) {
         _state.update { it.copy(muted = value) }
     }
 
-    private fun runLoop() {
+    private fun runLoop(signals: VehicleSignals, songGenre: String, stopping: () -> Boolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val sr = AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC).takeIf { it in 22_050..96_000 } ?: 48_000
         val block = Renderer.BLOCK
-        val track = try {
-            buildTrack(sr, block)
-        } catch (t: Throwable) {
-            SyneLog.e("AudioTrack init failed", t)
-            return
-        }
-
         val recorder = TripRecorder(sr)
         val recent = ArrayDeque<Int>(16)
         val startedAt = System.currentTimeMillis()
-        val songGenre = genre
         // 위치는 폴링하지 않는다: 곡 시작 1회, 엔딩 진입(P) 1회만 요청 (SDK 호출은 메인 스레드에서)
-        signals?.let { s -> main.post { s.requestPosition() } }
+        signals.let { s -> main.post { s.requestPosition() } }
         var startFix: GeoFix? = null
         var endFix: GeoFix? = null
         var endRequestedAt = Long.MAX_VALUE
         var lastDestination: DestinationRef? = null
-        val source = signals?.source?.value?.name ?: "NONE"
+        val source = signals.source.value.name
         val pack = GenrePack.of(songGenre)
         val renderer = Renderer(sr, DrumKit.load(assets, sr, pack), object : RendererSink {
             override fun onBar(info: BarInfo) {
@@ -147,18 +130,20 @@ class SoundEngine(context: Context) {
         val out = FloatArray(block * 2)
         val dt = block.toFloat() / sr
         SyneLog.i("SoundEngine start: ${sr}Hz, block=$block, ${pack.id} ${pack.bpm}BPM swing ${pack.swingPercent}%, source=$source")
-        _state.value = EngineState(playing = true, sampleRate = sr, ducked = ducked, muted = muted)
+        if (stopping()) return
+        val track = buildTrack(sr, block)
 
         try {
             track.play()
+            _state.value = EngineState(playing = true, sampleRate = sr, ducked = ducked, muted = muted)
             val wallStart = System.nanoTime()
             lastControlNs = 0L
             var renderedFrames = 0L
             var throttles = 0
             while (true) {
-                renderBlock(renderer, recorder, out, block, dt)
+                renderBlock(renderer, recorder, out, block, dt, signals, stopping())
                 renderedFrames += block
-                signals?.let { s ->
+                signals.let { s ->
                     val fix = s.position.value
                     if (startFix == null && fix != null && fix.atMs >= startedAt) startFix = fix
                     if (fix != null && fix.atMs >= endRequestedAt) endFix = fix
@@ -169,12 +154,12 @@ class SoundEngine(context: Context) {
                     }
                 }
                 val written = track.write(out, 0, out.size, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) {
+                if (written <= 0) {
                     SyneLog.e("AudioTrack write error $written")
                     break
                 }
                 if (renderer.finished) break // 엔딩 + 리버브 꼬리 3초까지
-                if (stopRequested && renderer.masterGain < 1e-3f) break
+                if (stopping() && renderer.masterGain < 1e-3f) break
 
                 // 벽시계 보정: 곡 시간은 주행 시간과 맞아야 한다. (에뮬레이터 오디오 HAL이 10초씩 멈추거나
                 // 반대로 실시간보다 빨리 소비하는 현상 실측 — 2026-11-02 'write blocked for 9918 msecs')
@@ -187,8 +172,8 @@ class SoundEngine(context: Context) {
                 } else if (ahead < -CLOCK_TOLERANCE_SEC) {
                     // 멈춰 있던 만큼 소리 없이 곡을 진행시켜 주행과 다시 맞춘다
                     var skipped = 0
-                    while (renderedFrames.toDouble() / sr - (System.nanoTime() - wallStart) / 1e9 < 0 && !renderer.finished) {
-                        renderBlock(renderer, recorder, out, block, dt)
+                    while (renderedFrames.toDouble() / sr - (System.nanoTime() - wallStart) / 1e9 < 0 && !renderer.finished && !stopping()) {
+                        renderBlock(renderer, recorder, out, block, dt, signals, stopping())
                         renderedFrames += block
                         skipped++
                     }
@@ -200,8 +185,7 @@ class SoundEngine(context: Context) {
             SyneLog.e("audio loop crashed", t)
         } finally {
             runCatching { track.stop() }
-            track.release()
-            _state.value = EngineState(ducked = ducked, muted = muted)
+            runCatching { track.release() }.onFailure { SyneLog.e("release failed", it) }
             SyneLog.i("SoundEngine stopped (${if (renderer.ended) "엔딩 완결" else "중단"}, ${if (renderer.ended) renderer.bar else renderer.bar + 1}마디)")
         }
 
@@ -223,7 +207,7 @@ class SoundEngine(context: Context) {
                 genre = songGenre,
                 startFix = startFix,
                 // 엔딩 없이 중단됐으면 마지막으로 받은 위치(시작 위치보다 새것일 때만)
-                endFix = endFix ?: signals?.position?.value?.takeIf { it.atMs > (startFix?.atMs ?: Long.MAX_VALUE) },
+                endFix = endFix ?: signals.position.value?.takeIf { it.atMs > (startFix?.atMs ?: Long.MAX_VALUE) },
                 destination = lastDestination,
             )
             onSongFinished?.invoke(result)
@@ -238,11 +222,11 @@ class SoundEngine(context: Context) {
      * 주행 분석(가감속·급제동·부드러움)은 '실제 시간' 기준이어야 한다. 오디오 블록 길이로 dt를 잡으면
      * HAL 보정(쉬었다 몰아서 렌더) 때 Δv/Δt가 튀어 가짜 급제동이 난다(실측). 그래서 벽시계 dt를 쓴다.
      */
-    private fun renderBlock(renderer: Renderer, recorder: TripRecorder, out: FloatArray, block: Int, blockSec: Float) {
+    private fun renderBlock(renderer: Renderer, recorder: TripRecorder, out: FloatArray, block: Int, blockSec: Float, signals: VehicleSignals, stopRequested: Boolean) {
         val now = System.nanoTime()
         val dt = if (lastControlNs == 0L) blockSec else ((now - lastControlNs) / 1e9).toFloat().coerceIn(0f, 1f)
         lastControlNs = now
-        signals?.let { s ->
+        signals.let { s ->
             renderer.updateControls(
                 speedKmh = s.speedKmh.value,
                 steeringDeg = s.steeringDeg.value,
