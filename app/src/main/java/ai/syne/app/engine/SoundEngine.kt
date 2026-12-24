@@ -221,10 +221,11 @@ class SoundEngine(context: Context) {
     /**
      * 주행 분석(가감속·급제동·부드러움)은 '실제 시간' 기준이어야 한다. 오디오 블록 길이로 dt를 잡으면
      * HAL 보정(쉬었다 몰아서 렌더) 때 Δv/Δt가 튀어 가짜 급제동이 난다(실측). 그래서 벽시계 dt를 쓴다.
+     * 출력이 몇 초 멈춘 뒤에도 dt를 자르지 않는다. 자르면 그동안의 속도 변화가 짧은 시간에 일어난 것처럼 계산된다.
      */
     private fun renderBlock(renderer: Renderer, recorder: TripRecorder, out: FloatArray, block: Int, blockSec: Float, signals: VehicleSignals, stopRequested: Boolean) {
         val now = System.nanoTime()
-        val dt = if (lastControlNs == 0L) blockSec else ((now - lastControlNs) / 1e9).toFloat().coerceIn(0f, 1f)
+        val dt = if (lastControlNs == 0L) blockSec else ((now - lastControlNs) / 1e9).toFloat().coerceAtLeast(0f)
         lastControlNs = now
         signals.let { s ->
             renderer.updateControls(
