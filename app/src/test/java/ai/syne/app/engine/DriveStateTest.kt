@@ -102,4 +102,29 @@ class DriveStateTest {
         run(d, 3f, speed = { t -> if (t < 2f) 60f - 20f * t else 20f }, brake = { true })
         assertTrue("before=$before after=${d.smoothness}", d.smoothness <= before - 10)
     }
+
+    /** 60km/h로 달리다 [decel] m/s²로 감속하는 중에 [stallSec]초 동안 호출이 끊긴다 */
+    private fun stallWhileBraking(d: DriveState, decel: Float, stallSec: Float, onSecond: (SecondSample) -> Unit = {}): Int {
+        val speed = { t: Float -> (60f - decel * 3.6f * t).coerceAtLeast(0f) }
+        run(d, 5f, speed = { 60f })
+        var fired = run(d, 1f, speed = speed, brake = { true })
+        if (d.update(speed(1f + stallSec), 0f, true, true, stallSec, onSecond)) fired++
+        return fired + run(d, 3f, speed = speed, brake = { true }, t0 = 1f + stallSec)
+    }
+
+    @Test fun `오디오가 몇 초 멈춰도 일반 감속은 급제동이 아니다`() {
+        for (stall in listOf(2f, 3f, 5f, 10f)) {
+            assertEquals("stall=$stall", 0, stallWhileBraking(DriveState(), 1.5f, stall))
+        }
+    }
+
+    @Test fun `멈춘 동안의 강한 감속은 급제동 1회로 센다`() {
+        assertEquals(1, stallWhileBraking(DriveState(), 5f, 2f))
+    }
+
+    @Test fun `멈춘 동안의 1초 기록을 지어내지 않는다`() {
+        var seconds = 0
+        stallWhileBraking(DriveState(), 1.5f, 10f) { seconds++ }
+        assertTrue("seconds=$seconds", seconds <= 1)
+    }
 }

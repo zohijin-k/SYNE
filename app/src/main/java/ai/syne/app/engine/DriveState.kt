@@ -80,6 +80,7 @@ class DriveState {
 
     /**
      * @return 이번 호출에서 급제동이 새로 판정되면 true
+     * @param dtSec 지난 호출 뒤 실제로 흐른 시간. 오디오 출력이 멈췄다면 몇 초일 수 있다.
      * @param onSecond 1초 경계를 넘을 때마다 호출
      */
     fun update(
@@ -130,8 +131,8 @@ class DriveState {
         val v = speedKmh / 3.6f
         timeToStopSec = if (decelMs2 > DECEL_FOR_STOP && v > 0.3f) v / decelMs2 else Float.POSITIVE_INFINITY
 
-        // --- 1초 집계 ---
-        secAcc += dtSec
+        // --- 1초 집계 (멈춘 동안의 신호는 모르므로 긴 공백도 1초까지만 세어 기록을 지어내지 않는다) ---
+        secAcc += dtSec.coerceAtMost(1f)
         while (secAcc >= 1f) {
             secAcc -= 1f
             secIndex++
